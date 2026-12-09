@@ -1,0 +1,6 @@
+{
+  "name": "Yu-Gi-Oh! Holo-Nexus",
+  "description": "Jeu de duel de cartes Yu-Gi-Oh! complet avec hologrammes 3D futuristes semi-transparents, règles officielles, ouverture de boosters, mode histoire sur carte interactive, multijoueur en ligne et sound design holographique.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

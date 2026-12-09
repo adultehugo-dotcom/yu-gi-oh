@@ -1,0 +1,685 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  advancePhase,
+  createInitialDuelState,
+  declareAttack,
+  detachXyzMaterial,
+  endTurn,
+  getActiveResonanceAttribute,
+  getAvailableExtraSummons,
+  getEffectiveStats,
+  getFieldMonsterActionability,
+  getHandCardPlayability,
+  playSpellOrTrap,
+  resolveChainResponse,
+  specialSummonFromExtraDeck,
+  summonMonster,
+} from './duelEngine';
+import {
+  DEV_INITIAL_GEMS,
+  DEV_INITIAL_HOLO_DUST,
+  applyDevResourcesMigration,
+  createInitialProfile,
+  decodeDeckCode,
+  encodeDeckCode,
+} from './economy';
+import { STARTER_EXTRA_DECK, STARTER_MAIN_DECK } from './cardDatabase';
+
+function makeDeterministicDuel(
+  playerDeck: string[],
+  opponentDeck: string[],
+  playerExtraDeck: string[] = [],
+  opponentExtraDeck: string[] = []
+) {
+  return createInitialDuelState({
+    playerName: 'YugiTest',
+    playerDeck,
+    playerExtraDeck,
+    opponentName: 'KaibaTest',
+    opponentTitle: 'Rival',
+    opponentDeck,
+    opponentExtraDeck,
+    skipShuffle: true,
+  });
+}
+
+test('Combat: ATK vs ATK, ATK vs DEF Piercing, Recoil glitch, and Direct Attack', () => {
+  let state = makeDeterministicDuel(
+    [
+      'dragon_blanc_yeux_bleus',
+      'dragon_alexandrite',
+      'elfe_mystique',
+      'boeuf_combat',
+      'kuriboh',
+      'garde_celte',
+    ],
+    [
+      'boeuf_combat',
+      'elfe_mystique',
+      'genie_lampe',
+      'kuriboh',
+      'garde_celte',
+      'bebe_dragon',
+    ]
+  );
+
+  // Turn 1: Player summons Dragon Alexandrite (2000 ATK)
+  const alex = state.players.player.hand.find((c) => c.cardId === 'dragon_alexandrite')!;
+  state = summonMonster(state, 'player', alex.instanceId, 'ATK', false, [], 2);
+  assert.equal(state.players.player.monsters[2]?.cardId, 'dragon_alexandrite');
+
+  // End Turn 1 -> Opponent Turn 2
+  state = endTurn(state);
+  assert.equal(state.turn, 2);
+  assert.equal(state.activePlayer, 'opponent');
+
+  // Opponent sets Elfe Mystique (2000 DEF) in zone 2 & summons Boeuf (1700 ATK) next turn
+  const oppBoeuf = state.players.opponent.hand.find((c) => c.cardId === 'boeuf_combat')!;
+  state = summonMonster(state, 'opponent', oppBoeuf.instanceId, 'ATK', false, [], 1);
+
+  // Opponent attacks Dragon Alexandrite (2000) with Boeuf (1700) -> Opponent loses 300 LP and Boeuf dies
+  state = advancePhase(state); // BP
+  state = declareAttack(state, 'opponent', 1, 2);
+  assert.equal(state.players.opponent.lp, 7700);
+  assert.equal(state.players.opponent.monsters[1], null);
+
+  // End Turn 2 -> Player Turn 3 Direct Attack
+  state = endTurn(state);
+  state = advancePhase(state); // BP
+  state = declareAttack(state, 'player', 2, 'DIRECT');
+  assert.equal(state.players.opponent.lp, 5700);
+});
+
+test('Exodia instant win triggers automatically when 5th piece enters hand via Sangan + Pot of Greed', () => {
+  let state = makeDeterministicDuel(
+    [
+      'exodia_tete',
+      'exodia_bras_droit',
+      'exodia_bras_gauche',
+      'sangan',
+      'pot_de_cupidite',
+      'exodia_jambe_droite',
+      'exodia_jambe_gauche',
+      'kuriboh',
+    ],
+    ['boeuf_combat', 'boeuf_combat', 'boeuf_combat', 'boeuf_combat', 'boeuf_combat']
+  );
+
+  assert.equal(state.winner, null);
+  const sangan = state.players.player.hand.find((c) => c.cardId === 'sangan')!;
+  state = summonMonster(state, 'player', sangan.instanceId, 'ATK', false);
+  // Sangan searches 1 Exodia piece -> now 4 pieces in hand
+  assert.equal(state.winner, null);
+
+  const pot = state.players.player.hand.find((c) => c.cardId === 'pot_de_cupidite')!;
+  state = playSpellOrTrap(state, 'player', pot.instanceId, false);
+  // Draws 5th piece -> instant Exodia victory!
+  assert.equal(state.winner, 'player');
+  assert.ok(state.winReason?.includes('EXODIA'));
+});
+
+test('Interactive LIFO Chain Link: Player Mirror Force cancels opponent attack when activated', () => {
+  let state = makeDeterministicDuel(
+    ['force_de_miroir', 'kuriboh', 'elfe_mystique', 'boeuf_combat', 'garde_celte', 'sangan'],
+    ['dragon_alexandrite', 'boeuf_combat', 'genie_lampe', 'kuriboh', 'garde_celte', 'bebe_dragon']
+  );
+
+  // Turn 1: Player sets Mirror Force
+  const mf = state.players.player.hand.find((c) => c.cardId === 'force_de_miroir')!;
+  state = playSpellOrTrap(state, 'player', mf.instanceId, true, 2);
+  assert.equal(state.players.player.spellTraps[2]?.cardId, 'force_de_miroir');
+
+  // Turn 2: Opponent summons Dragon Alexandrite and attacks directly
+  state = endTurn(state);
+  const oppAlex = state.players.opponent.hand.find((c) => c.cardId === 'dragon_alexandrite')!;
+  state = summonMonster(state, 'opponent', oppAlex.instanceId, 'ATK', false, [], 2);
+  state = advancePhase(state); // BP
+  state = declareAttack(state, 'opponent', 2, 'DIRECT');
+
+  // Interactive Chain prompt must open for Player!
+  assert.ok(state.pendingChain);
+  assert.equal(state.pendingChain.respondingPlayer, 'player');
+  assert.deepEqual(state.pendingChain.eligibleTrapSlots, [2]);
+
+  // Branch A: Decline Chain -> Player takes 2000 direct damage
+  const declined = resolveChainResponse(state, null);
+  assert.equal(declined.pendingChain, null);
+  assert.equal(declined.players.player.lp, 6000);
+
+  // Branch B: Activate Mirror Force in CL2 -> Destroys opponent attacker & Player takes 0 damage
+  const chained = resolveChainResponse(state, 2);
+  assert.equal(chained.pendingChain, null);
+  assert.equal(chained.players.player.lp, 8000);
+  assert.equal(chained.players.opponent.monsters[2], null);
+});
+
+test('Egyptian God 3-tribute summon & Slifer dynamic hand-size ATK scaling', () => {
+  let state = makeDeterministicDuel(
+    ['slifer_dragon_ciel', 'kuriboh', 'bebe_dragon', 'elfe_mystique', 'pot_de_cupidite', 'sangan'],
+    ['boeuf_combat', 'boeuf_combat', 'boeuf_combat', 'boeuf_combat', 'boeuf_combat']
+  );
+
+  // Pre-place 3 monsters on player field for 3-tribute summon
+  state.players.player.monsters[0] = {
+    instanceId: 't1',
+    cardId: 'kuriboh',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.players.player.monsters[1] = {
+    instanceId: 't2',
+    cardId: 'bebe_dragon',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.players.player.monsters[3] = {
+    instanceId: 't3',
+    cardId: 'garde_celte',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+
+  const slifer = state.players.player.hand.find((c) => c.cardId === 'slifer_dragon_ciel')!;
+  state = summonMonster(state, 'player', slifer.instanceId, 'ATK', false, [0, 1, 3], 2);
+
+  const slot = state.players.player.monsters[2]!;
+  assert.equal(slot.cardId, 'slifer_dragon_ciel');
+  // 4 cards remaining in hand -> 1000 + 4*1000 = 5000 ATK
+  assert.equal(getEffectiveStats(slot, state, 'player').atk, 5000);
+});
+
+test('Ritual, Synchro, Xyz (+ Detach), Link Summons & Attribute Resonance (+300)', () => {
+  let state = makeDeterministicDuel(
+    ['rituel_dragon_blanc', 'paladin_dragon_blanc', 'gearfried', 'kuriboh', 'elfe_mystique'],
+    ['boeuf_combat', 'boeuf_combat', 'boeuf_combat', 'boeuf_combat', 'boeuf_combat'],
+    ['dragon_rose_noire', 'numero_39_utopie', 'lienkuriboh']
+  );
+
+  // 1. Ritual Summon Paladin of White Dragon (Lv4) using Gearfried (Lv4)
+  const ritSpell = state.players.player.hand.find((c) => c.cardId === 'rituel_dragon_blanc')!;
+  state = playSpellOrTrap(state, 'player', ritSpell.instanceId, false);
+  const paladinSlot = state.players.player.monsters.find((m) => m?.cardId === 'paladin_dragon_blanc');
+  assert.ok(paladinSlot);
+
+  // 2. Xyz Summon Utopia (2x Lv4) + Detach Xyz Material (+600 ATK & +800 LP)
+  state.players.player.monsters[0] = {
+    instanceId: 'x1',
+    cardId: 'dragon_alexandrite',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.players.player.monsters[1] = {
+    instanceId: 'x2',
+    cardId: 'elfe_mystique',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+
+  // Check Attribute Resonance: 3 face-up LUMIÈRE monsters (Paladin, Alexandrite, Elfe Mystique)
+  assert.equal(getActiveResonanceAttribute(state.players.player), 'LUMIÈRE');
+  assert.equal(
+    getEffectiveStats(state.players.player.monsters[0]!, state, 'player').atk,
+    2300 // 2000 + 300 Resonance!
+  );
+
+  const extraOpts = getAvailableExtraSummons(state, 'player');
+  const utopiaOpt = extraOpts.find((o) => o.card.id === 'numero_39_utopie');
+  assert.ok(utopiaOpt);
+  state = specialSummonFromExtraDeck(state, 'player', utopiaOpt.extraInstance.instanceId);
+  const utopiaIdx = state.players.player.monsters.findIndex((m) => m?.cardId === 'numero_39_utopie');
+  assert.notEqual(utopiaIdx, -1);
+  assert.equal(state.players.player.monsters[utopiaIdx]?.xyzMaterials?.length, 2);
+
+  state = detachXyzMaterial(state, 'player', utopiaIdx);
+  assert.equal(state.players.player.monsters[utopiaIdx]?.xyzMaterials?.length, 1);
+  assert.equal(state.players.player.lp, 8800);
+
+  // 3. Synchro Summon Black Rose Dragon (Tuner Lv3 + Non-Tuner Lv4 = Lv7)
+  state.players.player.monsters[3] = {
+    instanceId: 's1',
+    cardId: 'robot_synchronique',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.players.player.monsters[4] = {
+    instanceId: 's2',
+    cardId: 'boeuf_combat',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  const synchroOpt = getAvailableExtraSummons(state, 'player').find(
+    (o) => o.card.id === 'dragon_rose_noire'
+  );
+  assert.ok(synchroOpt);
+  state = specialSummonFromExtraDeck(state, 'player', synchroOpt.extraInstance.instanceId);
+  assert.ok(state.players.player.monsters.some((m) => m?.cardId === 'dragon_rose_noire'));
+
+  // 4. Link-1 Summon Linkuriboh from Lv1 Kuriboh
+  state.players.player.monsters[3] = {
+    instanceId: 'l1',
+    cardId: 'kuriboh',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  const linkOpt = getAvailableExtraSummons(state, 'player').find(
+    (o) => o.card.id === 'lienkuriboh'
+  );
+  assert.ok(linkOpt);
+  state = specialSummonFromExtraDeck(state, 'player', linkOpt.extraInstance.instanceId);
+  assert.ok(state.players.player.monsters.some((m) => m?.cardId === 'lienkuriboh'));
+});
+
+test('Deck Code encode/decode round-trip preserves Main and Extra Deck', () => {
+  const code = encodeDeckCode(STARTER_MAIN_DECK, STARTER_EXTRA_DECK);
+  assert.ok(code.startsWith('YGOHN-'));
+  const decoded = decodeDeckCode(code);
+  assert.ok(decoded);
+  assert.deepEqual(decoded.mainDeck, STARTER_MAIN_DECK);
+  assert.deepEqual(decoded.extraDeck, STARTER_EXTRA_DECK);
+  assert.equal(decodeDeckCode('INVALID-CODE'), null);
+});
+
+test('Dev Mode profile initializes with 99,999 Gems & Holo Dust and migrates legacy profiles safely', () => {
+  const fresh = createInitialProfile();
+  assert.equal(fresh.gems, DEV_INITIAL_GEMS);
+  assert.equal(fresh.holoDust, DEV_INITIAL_HOLO_DUST);
+  assert.equal(fresh.gems, 99999);
+  assert.equal(fresh.holoDust, 99999);
+  assert.equal(fresh.devGrantApplied, true);
+
+  // Legacy saved profile without devGrantApplied gets upgraded without losing progress
+  const legacy = {
+    ...fresh,
+    gems: 850,
+    holoDust: 220,
+    wins: 12,
+    devGrantApplied: undefined,
+  };
+  const migrated = applyDevResourcesMigration(legacy);
+  assert.equal(migrated.gems, 99999);
+  assert.equal(migrated.holoDust, 99999);
+  assert.equal(migrated.wins, 12);
+  assert.equal(migrated.devGrantApplied, true);
+
+  // Already-migrated profile retains post-purchase balances
+  const afterSpend = { ...migrated, gems: 98500, holoDust: 95000 };
+  const unchanged = applyDevResourcesMigration(afterSpend);
+  assert.equal(unchanged.gems, 98500);
+  assert.equal(unchanged.holoDust, 95000);
+});
+
+test('Playability & Actionability helpers accurately highlight usable cards and dim unusable ones', () => {
+  let state = makeDeterministicDuel(
+    [
+      'dragon_alexandrite', // Lv4 monster -> playable Turn 1 MP1
+      'dragon_blanc_yeux_bleus', // Lv8 monster -> requires 2 tributes -> NOT playable
+      'monster_reborn', // GY empty -> NOT playable
+      'pot_de_cupidite', // Always playable Spell
+      'force_de_miroir', // Trap -> playable (POSER) when S/T slot free
+      'garde_celte',
+    ],
+    ['boeuf_combat', 'elfe_mystique', 'genie_lampe', 'kuriboh', 'garde_celte', 'bebe_dragon']
+  );
+
+  const alex = state.players.player.hand.find((c) => c.cardId === 'dragon_alexandrite')!;
+  const bewd = state.players.player.hand.find((c) => c.cardId === 'dragon_blanc_yeux_bleus')!;
+  const reborn = state.players.player.hand.find((c) => c.cardId === 'monster_reborn')!;
+  const pot = state.players.player.hand.find((c) => c.cardId === 'pot_de_cupidite')!;
+  const mirror = state.players.player.hand.find((c) => c.cardId === 'force_de_miroir')!;
+
+  const pAlex = getHandCardPlayability(state, 'player', alex.instanceId);
+  assert.equal(pAlex.playable, true);
+  assert.equal(pAlex.actionLabel, 'INVOQUER');
+
+  const pBewd = getHandCardPlayability(state, 'player', bewd.instanceId);
+  assert.equal(pBewd.playable, false);
+  assert.equal(pBewd.requiredTributes, 2);
+
+  const pReborn = getHandCardPlayability(state, 'player', reborn.instanceId);
+  assert.equal(pReborn.playable, false);
+
+  const pPot = getHandCardPlayability(state, 'player', pot.instanceId);
+  assert.equal(pPot.playable, true);
+  assert.equal(pPot.actionLabel, 'ACTIVER');
+
+  const pMirror = getHandCardPlayability(state, 'player', mirror.instanceId);
+  assert.equal(pMirror.playable, true);
+  assert.equal(pMirror.actionLabel, 'POSER');
+
+  // Summon Dragon Alexandrite on Turn 1 -> cannot attack Turn 1, cannot toggle position same turn
+  state = summonMonster(state, 'player', alex.instanceId, 'ATK', false, [], 2);
+  const actT1 = getFieldMonsterActionability(state, 'player', 2);
+  assert.equal(actT1.canAttack, false);
+  assert.equal(actT1.canTogglePosition, false);
+
+  // Advance to Player Turn 3
+  state = endTurn(state); // Opponent Turn 2
+  // During opponent turn, player's Pot of Greed must NOT be playable
+  assert.equal(getHandCardPlayability(state, 'player', pot.instanceId).playable, false);
+
+  state = endTurn(state); // Player Turn 3 MP1
+  const actT3Mp1 = getFieldMonsterActionability(state, 'player', 2);
+  assert.equal(actT3Mp1.canTogglePosition, true);
+  assert.equal(actT3Mp1.canAttack, false);
+
+  state = advancePhase(state); // Player Turn 3 BP
+  const actT3Bp = getFieldMonsterActionability(state, 'player', 2);
+  assert.equal(actT3Bp.canAttack, true);
+  assert.equal(actT3Bp.isActionable, true);
+  // Hand cards are NOT playable during Battle Phase
+  assert.equal(getHandCardPlayability(state, 'player', pot.instanceId).playable, false);
+});
+
+test('Pre-combat Battle Preview calculator and Phase Objective Guide compute exact ATK/DEF deltas and lethal blows', async () => {
+  const { computeBattlePreview, getPhaseObjectiveGuide } = await import('./duelEngine');
+
+  let state = makeDeterministicDuel(
+    ['dragon_alexandrite', 'dragon_blanc_yeux_bleus', 'kuriboh', 'garde_celte', 'sangan', 'boeuf_combat'],
+    ['boeuf_combat', 'elfe_mystique', 'genie_lampe', 'kuriboh', 'garde_celte', 'bebe_dragon']
+  );
+
+  // Turn 1 MP1 guide recommends summoning a monster from hand
+  const guideT1 = getPhaseObjectiveGuide(state);
+  assert.equal(guideT1.phaseBadge, 'MAIN PHASE 1');
+  assert.ok(guideT1.headline.includes('Invoquez un monstre'));
+
+  // Summon Dragon Alexandrite (2000 ATK) in zone 2
+  const alex = state.players.player.hand.find((c) => c.cardId === 'dragon_alexandrite')!;
+  state = summonMonster(state, 'player', alex.instanceId, 'ATK', false, [], 2);
+
+  // Direct attack preview when opponent field is empty
+  const directPreview = computeBattlePreview(state, 'player', 2, 'DIRECT');
+  assert.ok(directPreview);
+  assert.equal(directPreview.outcome, 'WIN');
+  assert.equal(directPreview.opponentLpDamage, 2000);
+  assert.equal(directPreview.isLethalToOpponent, false);
+
+  // Place opponent monster in ATK (Boeuf 1700 ATK) in zone 1 and DEF (Elfe Mystique 2000 DEF) in zone 3
+  state.players.opponent.monsters[1] = {
+    instanceId: 'opp_atk',
+    cardId: 'boeuf_combat',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.players.opponent.monsters[3] = {
+    instanceId: 'opp_def',
+    cardId: 'elfe_mystique',
+    position: 'DEF',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+
+  // 2000 ATK vs 1700 ATK -> WIN with 300 LP damage
+  const vsBoeuf = computeBattlePreview(state, 'player', 2, 1);
+  assert.ok(vsBoeuf);
+  assert.equal(vsBoeuf.outcome, 'WIN');
+  assert.equal(vsBoeuf.opponentLpDamage, 300);
+  assert.equal(vsBoeuf.attackerLpRecoil, 0);
+
+  // 2000 ATK vs 2000 DEF -> DEF_STALEMATE (0 damage)
+  const vsElfe = computeBattlePreview(state, 'player', 2, 3);
+  assert.ok(vsElfe);
+  assert.equal(vsElfe.outcome, 'DEF_STALEMATE');
+  assert.equal(vsElfe.opponentLpDamage, 0);
+
+  // If opponent LP is 250, attacking Boeuf (300 dmg) is flagged as LETHAL!
+  state.players.opponent.lp = 250;
+  const lethalPreview = computeBattlePreview(state, 'player', 2, 1);
+  assert.ok(lethalPreview);
+  assert.equal(lethalPreview.isLethalToOpponent, true);
+  assert.ok(lethalPreview.verdictLabel.includes('LÉTAL'));
+});
+
+test('3D Hologram Sculpture Blueprints & Battle City Quests/Cosmetics map lore, signature attacks, roars, and titles accurately', async () => {
+  const { getHoloSculptBlueprint } = await import('./holoSculptures3D');
+  const { getCard } = await import('./cardDatabase');
+  const {
+    COSMETIC_SHOP_ITEMS,
+    buyOrEquipCosmetic,
+    incrementQuestProgress,
+  } = await import('./economy');
+
+  const bewdBp = getHoloSculptBlueprint(getCard('dragon_blanc_yeux_bleus'));
+  assert.equal(bewdBp.morphology, 'twin_wing_lightning_dragon');
+  assert.equal(bewdBp.attackSignature, 'burst_stream_lightning');
+  assert.equal(bewdBp.roarProfile, 'dragon_roar');
+  assert.equal(bewdBp.runicTier, 3);
+
+  const dmBp = getHoloSculptBlueprint(getCard('magicien_sombre'));
+  assert.equal(dmBp.morphology, 'arcane_dark_magician');
+  assert.equal(dmBp.attackSignature, 'dark_magic_spiral');
+  assert.equal(dmBp.roarProfile, 'arcane_chant');
+
+  const sliferBp = getHoloSculptBlueprint(getCard('slifer_dragon_ciel'));
+  assert.equal(sliferBp.morphology, 'serpentine_sky_dragon');
+  assert.equal(sliferBp.attackSignature, 'thunderforce_bolt');
+  assert.equal(sliferBp.roarProfile, 'divine_thunder');
+  assert.equal(sliferBp.runicTier, 4);
+
+  const obeliskBp = getHoloSculptBlueprint(getCard('obelisk_tourmenteur'));
+  assert.equal(obeliskBp.morphology, 'colossus_tormentor');
+  assert.equal(obeliskBp.attackSignature, 'god_fist_meteor');
+
+  const swordsBp = getHoloSculptBlueprint(getCard('epees_revelation'));
+  assert.equal(swordsBp.morphology, 'spell_swords_of_light');
+
+  const mirrorBp = getHoloSculptBlueprint(getCard('force_de_miroir'));
+  assert.equal(mirrorBp.morphology, 'trap_mirror_force_dome');
+
+  // Verify new 3D Arenas, Sleeves, Titles, and Battle City Quests
+  let profile = createInitialProfile();
+  assert.ok(profile.dailyQuests.some((q) => q.id === 'q_summon_boss'));
+  assert.ok(profile.dailyQuests.some((q) => q.id === 'q_inspect_holo'));
+
+  profile = incrementQuestProgress(profile, 'q_inspect_holo', 1);
+  const inspectQuest = profile.dailyQuests.find((q) => q.id === 'q_inspect_holo')!;
+  assert.equal(inspectQuest.progress, 1);
+
+  const shadowArenaItem = COSMETIC_SHOP_ITEMS.find((i) => i.skinId === 'shadow_realm_void')!;
+  assert.ok(shadowArenaItem);
+  profile = buyOrEquipCosmetic(profile, shadowArenaItem)!;
+  assert.ok(profile.unlockedArenas.includes('shadow_realm_void'));
+  assert.equal(profile.equippedArena, 'shadow_realm_void');
+
+  const kuribohBp = getHoloSculptBlueprint(getCard('kuriboh'));
+  assert.equal(kuribohBp.morphology, 'fluffy_kuriboh');
+
+  const ultimateBp = getHoloSculptBlueprint(getCard('dragon_ultime_yeux_bleus'));
+  assert.equal(ultimateBp.morphology, 'three_headed_ultimate_dragon');
+  assert.equal(ultimateBp.runicTier, 4);
+
+  const timeWizardBp = getHoloSculptBlueprint(getCard('magicien_du_temps'));
+  assert.equal(timeWizardBp.morphology, 'clockwork_time_wizard');
+
+  const titleItem = COSMETIC_SHOP_ITEMS.find((i) => i.kind === 'TITLE' && i.skinId === 'roi_des_jeux')!;
+  assert.ok(titleItem);
+  profile = buyOrEquipCosmetic(profile, titleItem)!;
+  assert.equal(profile.equippedTitle, 'roi_des_jeux');
+});
+
+test('Pack Opening Reveal Planner enforces dynamic pacing, Fake-Out aura upgrades, and 3D hologram bursts on UR/SHR monsters', async () => {
+  const { planPackCardReveal } = await import('./packCeremonyLogic');
+  const { getCard } = await import('./cardDatabase');
+
+  // N/R cards should flip immediately with zero riser delay and no slow-mo
+  const kuribohCard = getCard('kuriboh');
+  const nPlan = planPackCardReveal({ ...kuribohCard, rarity: 'N' }, 0, 0.1);
+  assert.equal(nPlan.riserDurationMs, 0);
+  assert.equal(nPlan.isFakeOutUpgrade, false);
+  assert.equal(nPlan.triggersSlowMo, false);
+  assert.equal(nPlan.spawns3DHologram, false);
+
+  const rPlan = planPackCardReveal({ ...kuribohCard, rarity: 'R' }, 1, 0.1);
+  assert.equal(rPlan.riserDurationMs, 0);
+  assert.equal(rPlan.isFakeOutUpgrade, false);
+  assert.equal(rPlan.triggersSlowMo, false);
+
+  // UR monster with low seedRoll triggers Fake-Out surprise upgrade, slow-mo, FOV warp, and 3D hologram
+  const bewd = getCard('dragon_blanc_yeux_bleus');
+  const urFakeOut = planPackCardReveal({ ...bewd, rarity: 'UR' }, 3, 0.2);
+  assert.equal(urFakeOut.isFakeOutUpgrade, true);
+  assert.equal(urFakeOut.initialAuraRarity, 'SR');
+  assert.equal(urFakeOut.actualRarity, 'UR');
+  assert.ok(urFakeOut.riserDurationMs >= 600);
+  assert.equal(urFakeOut.triggersSlowMo, true);
+  assert.equal(urFakeOut.spawns3DHologram, true);
+  assert.ok(urFakeOut.fovWarpDegrees > 0);
+
+  // SHR monster with high seedRoll skips Fake-Out (evolves from UR aura) and still triggers grand spectacle + 3D hologram
+  const slifer = getCard('slifer_dragon_ciel');
+  const shrDirect = planPackCardReveal({ ...slifer, rarity: 'SHR' }, 4, 0.9);
+  assert.equal(shrDirect.isFakeOutUpgrade, false);
+  assert.equal(shrDirect.actualRarity, 'SHR');
+  assert.equal(shrDirect.triggersSlowMo, true);
+  assert.equal(shrDirect.spawns3DHologram, true);
+  assert.equal(shrDirect.cameraShakeStrength, 1.0);
+
+  // Spells even at UR should not spawn monster 3D hologram sculptures
+  const swords = getCard('epees_revelation');
+  const spellUr = planPackCardReveal({ ...swords, rarity: 'UR' }, 2, 0.8);
+  assert.equal(spellUr.spawns3DHologram, false);
+});
+
+test('Cinematic Combat Audio Choreography computes spatial stereo pan, Boss Clash overload, DEF shield clang, lethal slow-mo, direct alarm, and defeat cries', async () => {
+  const { computeZoneStereoPan, planCombatAudioChoreography } = await import('./combatAudioLogic');
+  const { getCard } = await import('./cardDatabase');
+
+  // Spatial stadium left-to-right panning across zones 0..4
+  assert.equal(computeZoneStereoPan(0), -0.82);
+  assert.equal(computeZoneStereoPan(2), 0);
+  assert.equal(computeZoneStereoPan(4), 0.82);
+
+  const bewd = getCard('dragon_blanc_yeux_bleus');
+  const dm = getCard('magicien_sombre');
+  const elfe = getCard('elfe_mystique');
+
+  // Boss Clash (Blue-Eyes vs Dark Magician, lethal finish, defender destroyed)
+  const bossClash = planCombatAudioChoreography({
+    attackerCard: bewd,
+    defenderCard: dm,
+    attackerZoneIndex: 0,
+    targetZoneIndex: 4,
+    defenderPosition: 'ATK',
+    isDirectAttack: false,
+    damageDealt: 500,
+    attackerDestroyed: false,
+    defenderDestroyed: true,
+    causesLethal: true,
+  });
+  assert.equal(bossClash.isBossClash, true);
+  assert.equal(bossClash.isLethalSlowMo, true);
+  assert.equal(bossClash.elementStyle, 'lightning_plasma');
+  assert.equal(bossClash.attackerPan, -0.82);
+  assert.equal(bossClash.impactPan, 0.82);
+  assert.equal(bossClash.defeatedCries.length, 1);
+  assert.equal(bossClash.defeatedCries[0].roarProfile, 'arcane_chant');
+  assert.ok(bossClash.subBassIntensity >= 0.7);
+
+  // Defense Shield Recoil (low damage vs high DEF wall)
+  const shieldHit = planCombatAudioChoreography({
+    attackerCard: elfe,
+    defenderCard: elfe,
+    attackerZoneIndex: 1,
+    targetZoneIndex: 3,
+    defenderPosition: 'DEF',
+    isDirectAttack: false,
+    isDefenseBlock: true,
+    damageDealt: 1200,
+    attackerDestroyed: false,
+    defenderDestroyed: false,
+    causesLethal: false,
+  });
+  assert.equal(shieldHit.isDefenseShieldHit, true);
+  assert.equal(shieldHit.isShieldRecoil, true);
+  assert.equal(shieldHit.isBossClash, false);
+  assert.equal(shieldHit.defeatedCries.length, 0);
+
+  // Direct Attack triggers alarm + centered impact + proportional heavy sub-bass
+  const directHit = planCombatAudioChoreography({
+    attackerCard: bewd,
+    attackerZoneIndex: 4,
+    isDirectAttack: true,
+    damageDealt: 3000,
+    attackerDestroyed: false,
+    defenderDestroyed: false,
+    causesLethal: false,
+  });
+  assert.equal(directHit.triggersDirectAlarm, true);
+  assert.equal(directHit.impactPan, 0);
+  assert.ok(directHit.subBassIntensity > shieldHit.subBassIntensity);
+});
+
+
+
+
+

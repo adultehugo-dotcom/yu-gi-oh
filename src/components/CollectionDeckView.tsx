@@ -1,0 +1,674 @@
+import { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  Check,
+  Copy,
+  Dices,
+  Download,
+  Hammer,
+  Layers,
+  Minus,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { ALL_CARDS, DECK_PRESETS, getCard } from '../game/cardDatabase';
+import {
+  applyDeckPreset,
+  craftCard,
+  decodeDeckCode,
+  disenchantCard,
+  encodeDeckCode,
+  saveProfile,
+} from '../game/economy';
+import { soundEngine } from '../game/soundEngine';
+import {
+  CardCategory,
+  CardDefinition,
+  CardEraTag,
+  CardRarity,
+  MonsterAttribute,
+  PlayerProfile,
+} from '../game/types';
+import { CardVisual } from './CardVisual';
+import { MenuAmbientBackdrop } from './MenuAmbientBackdrop';
+
+interface CollectionDeckViewProps {
+  profile: PlayerProfile;
+  onUpdateProfile: (profile: PlayerProfile) => void;
+  onBack: () => void;
+}
+
+const EXTRA_CATEGORIES: CardCategory[] = ['FUSION', 'SYNCHRO', 'XYZ', 'LINK'];
+
+export function CollectionDeckView({
+  profile,
+  onUpdateProfile,
+}: CollectionDeckViewProps) {
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [attrFilter, setAttrFilter] = useState<string>('ALL');
+  const [levelFilter, setLevelFilter] = useState<string>('ALL');
+  const [eraFilter, setEraFilter] = useState<string>('ALL');
+  const [rarityFilter, setRarityFilter] = useState<string>('ALL');
+  const [ownedOnly, setOwnedOnly] = useState(false);
+
+  const [selectedCard, setSelectedCard] = useState<CardDefinition>(getCard('dragon_blanc_yeux_bleus'));
+  const [hoveredCard, setHoveredCard] = useState<CardDefinition | null>(null);
+  const [simulatedHand, setSimulatedHand] = useState<string[] | null>(null);
+  const [handDrawCount, setHandDrawCount] = useState(0);
+  const [forgePulse, setForgePulse] = useState(false);
+  const [importCode, setImportCode] = useState('');
+  const [codeMessage, setCodeMessage] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const mainDeckCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const id of profile.activeDeck) map[id] = (map[id] ?? 0) + 1;
+    return map;
+  }, [profile.activeDeck]);
+
+  const extraDeckCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const id of profile.extraDeck) map[id] = (map[id] ?? 0) + 1;
+    return map;
+  }, [profile.extraDeck]);
+
+  const filteredCards = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return ALL_CARDS.filter((c) => {
+      if (ownedOnly && (profile.collection[c.id] ?? 0) === 0) return false;
+      if (categoryFilter !== 'ALL' && c.category !== categoryFilter) return false;
+      if (attrFilter !== 'ALL' && c.attribute !== attrFilter) return false;
+      if (levelFilter !== 'ALL') {
+        const lv = c.level ?? c.rank ?? 0;
+        if (levelFilter === '1-4' && (lv < 1 || lv > 4)) return false;
+        if (levelFilter === '5-6' && (lv < 5 || lv > 6)) return false;
+        if (levelFilter === '7-8' && (lv < 7 || lv > 8)) return false;
+        if (levelFilter === '9+' && lv < 9) return false;
+      }
+      if (eraFilter !== 'ALL' && c.eraTag !== eraFilter) return false;
+      if (rarityFilter !== 'ALL' && c.rarity !== rarityFilter) return false;
+      if (
+        q &&
+        !c.name.toLowerCase().includes(q) &&
+        !c.effectText.toLowerCase().includes(q) &&
+        !(c.archetype ?? '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    }).sort((a, b) => (b.atk ?? 0) - (a.atk ?? 0));
+  }, [search, categoryFilter, attrFilter, levelFilter, eraFilter, rarityFilter, ownedOnly, profile.collection]);
+
+  // Deck Analytics: Level Curve & Type Ratio
+  const deckStats = useMemo(() => {
+    let monsters = 0;
+    let spells = 0;
+    let traps = 0;
+    const curve = { lv1_4: 0, lv5_6: 0, lv7_8: 0, lv9_plus: 0 };
+
+    for (const id of profile.activeDeck) {
+      const c = getCard(id);
+      if (c.category === 'SPELL') spells += 1;
+      else if (c.category === 'TRAP') traps += 1;
+      else {
+        monsters += 1;
+        const lv = c.level ?? 4;
+        if (lv <= 4) curve.lv1_4 += 1;
+        else if (lv <= 6) curve.lv5_6 += 1;
+        else if (lv <= 8) curve.lv7_8 += 1;
+        else curve.lv9_plus += 1;
+      }
+    }
+    const maxBar = Math.max(1, curve.lv1_4, curve.lv5_6, curve.lv7_8, curve.lv9_plus);
+    return { monsters, spells, traps, curve, maxBar };
+  }, [profile.activeDeck]);
+
+  const addToDeck = (card: CardDefinition) => {
+    const owned = profile.collection[card.id] ?? 0;
+    const isExtra = EXTRA_CATEGORIES.includes(card.category);
+    const inDeck = isExtra ? (extraDeckCounts[card.id] ?? 0) : (mainDeckCounts[card.id] ?? 0);
+    if (inDeck >= owned || inDeck >= 3) return;
+    if (isExtra && profile.extraDeck.length >= 10) return;
+    if (!isExtra && profile.activeDeck.length >= 40) return;
+
+    soundEngine.playMechanicalClick(1.1);
+    const next: PlayerProfile = {
+      ...profile,
+      activeDeck: isExtra ? profile.activeDeck : [...profile.activeDeck, card.id],
+      extraDeck: isExtra ? [...profile.extraDeck, card.id] : profile.extraDeck,
+    };
+    saveProfile(next);
+    onUpdateProfile(next);
+  };
+
+  const removeFromDeck = (card: CardDefinition) => {
+    const isExtra = EXTRA_CATEGORIES.includes(card.category);
+    const list = isExtra ? [...profile.extraDeck] : [...profile.activeDeck];
+    const idx = list.lastIndexOf(card.id);
+    if (idx === -1) return;
+    if (!isExtra && list.length <= 20) return;
+
+    soundEngine.playMechanicalClick(0.9);
+    list.splice(idx, 1);
+    const next: PlayerProfile = {
+      ...profile,
+      activeDeck: isExtra ? profile.activeDeck : list,
+      extraDeck: isExtra ? list : profile.extraDeck,
+    };
+    saveProfile(next);
+    onUpdateProfile(next);
+  };
+
+  const handleSimulateHand = () => {
+    soundEngine.playCardDraw();
+    const pool = [...profile.activeDeck];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    setSimulatedHand(pool.slice(0, 5));
+    setHandDrawCount((n) => n + 1);
+  };
+
+  const handleCopyDeckCode = () => {
+    const code = encodeDeckCode(profile.activeDeck, profile.extraDeck);
+    navigator.clipboard?.writeText(code).catch(() => {});
+    setCopiedCode(true);
+    setCodeMessage(`Code Deck copié (${profile.activeDeck.length} + ${profile.extraDeck.length} cartes) !`);
+    window.setTimeout(() => setCopiedCode(false), 1800);
+  };
+
+  const handleImportDeckCode = () => {
+    const decoded = decodeDeckCode(importCode);
+    if (!decoded) {
+      setCodeMessage('Code invalide. Il doit commencer par YGOHN- et contenir 20 à 40 cartes.');
+      return;
+    }
+    const nextCol = { ...profile.collection };
+    const req: Record<string, number> = {};
+    for (const id of [...decoded.mainDeck, ...decoded.extraDeck]) req[id] = (req[id] ?? 0) + 1;
+    for (const [id, cnt] of Object.entries(req)) nextCol[id] = Math.max(nextCol[id] ?? 0, cnt);
+
+    const next: PlayerProfile = {
+      ...profile,
+      collection: nextCol,
+      activeDeck: decoded.mainDeck,
+      extraDeck: decoded.extraDeck,
+    };
+    saveProfile(next);
+    onUpdateProfile(next);
+    setImportCode('');
+    setCodeMessage('Deck importé avec succès dans votre Disque de Duel !');
+  };
+
+  const triggerForgeBurst = () => {
+    setForgePulse(true);
+    window.setTimeout(() => setForgePulse(false), 620);
+  };
+
+  const selectedOwned = profile.collection[selectedCard.id] ?? 0;
+  const selectedIsExtra = EXTRA_CATEGORIES.includes(selectedCard.category);
+  const selectedInDeck = selectedIsExtra
+    ? (extraDeckCounts[selectedCard.id] ?? 0)
+    : (mainDeckCounts[selectedCard.id] ?? 0);
+
+  const previewCard = hoveredCard ?? selectedCard;
+
+  return (
+    <div className="relative flex-1 w-full bg-[#070a12] text-slate-100 flex flex-col overflow-x-hidden">
+      <MenuAmbientBackdrop variant="cyan" showMagicCircle={false} />
+
+      {/* Page Sub-Header */}
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-4 px-6 pt-5 pb-2 max-w-[1440px] w-full mx-auto">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-black text-amber-300">
+            Deck Builder Pro & Forge Holographique
+          </h1>
+          <p className="text-xs text-slate-300">
+            Deck Principal : {profile.activeDeck.length}/40 (min 20) · Extra Deck : {profile.extraDeck.length}/10 · Survolez une carte pour l’inspecter instantanément
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.04, y: -1 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={handleSimulateHand}
+            className="px-3.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 font-display text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Dices className="w-4 h-4" />
+            Simuler Main (5)
+          </motion.button>
+        </div>
+      </div>
+
+      {/* Presets Strip */}
+      <div className="relative z-10 px-6 py-3 bg-[#090f1d]/90 border-b border-slate-800/80 flex flex-wrap items-center gap-2">
+        <span className="font-display text-xs font-bold text-amber-300 mr-2">
+          Decks Légendaires (1 clic) :
+        </span>
+        {DECK_PRESETS.map((preset) => (
+          <motion.button
+            key={preset.id}
+            type="button"
+            whileHover={{ scale: 1.04, y: -1 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={() => {
+              const next = applyDeckPreset(profile, preset.id);
+              if (next) {
+                soundEngine.playHoloSummon(7, false);
+                onUpdateProfile(next);
+                setCodeMessage(`Deck « ${preset.name} » chargé !`);
+              }
+            }}
+            className="px-3 py-1 rounded-md bg-[#111a2f] hover:bg-amber-400 hover:text-slate-950 border border-amber-500/35 text-xs font-display font-bold text-amber-100 transition-colors cursor-pointer"
+          >
+            {preset.character} — {preset.name}
+          </motion.button>
+        ))}
+      </div>
+
+      {/* Main Split Workspace */}
+      <div className="relative z-10 flex-1 grid grid-cols-1 xl:grid-cols-[1fr_360px] gap-6 p-6 max-w-[1440px] w-full mx-auto">
+        {/* LEFT: Search, Multi-Filters & Card Grid */}
+        <section className="flex flex-col gap-4 min-w-0">
+          {/* Animated Simulated Opening Hand Drawer */}
+          <AnimatePresence>
+            {simulatedHand && (
+              <motion.div
+                key="sim-hand-drawer"
+                initial={{ opacity: 0, y: -16, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -14, scale: 0.97 }}
+                transition={{ type: 'spring', stiffness: 320, damping: 26 }}
+                className="millennium-frame rounded-xl p-4 flex flex-col gap-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-sm font-bold text-amber-300">
+                    Simulateur de Main de Départ (5 cartes tirées de votre Deck)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.05 }}
+                      whileTap={{ scale: 0.95 }}
+                      onClick={handleSimulateHand}
+                      className="px-3 py-1 rounded bg-amber-400 text-slate-950 font-display text-xs font-black cursor-pointer"
+                    >
+                      Retirer 5 cartes
+                    </motion.button>
+                    <button
+                      type="button"
+                      onClick={() => setSimulatedHand(null)}
+                      className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Fermer
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-3 justify-center py-1">
+                  {simulatedHand.map((id, i) => (
+                    <motion.div
+                      key={`${handDrawCount}_${id}_${i}`}
+                      initial={{ opacity: 0, y: 36, rotate: (i - 2) * 10, scale: 0.78 }}
+                      animate={{ opacity: 1, y: 0, rotate: 0, scale: 1 }}
+                      whileHover={{ y: -10, scale: 1.07 }}
+                      transition={{
+                        delay: i * 0.075,
+                        type: 'spring',
+                        stiffness: 300,
+                        damping: 20,
+                      }}
+                    >
+                      <CardVisual
+                        card={getCard(id)}
+                        size="sm"
+                        onClick={() => setSelectedCard(getCard(id))}
+                      />
+                    </motion.div>
+                  ))}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Filter Bar */}
+          <div className="kaiba-panel rounded-xl p-3.5 flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Rechercher Dragon Blanc, Exodia, Synchro…"
+                aria-label="Rechercher une carte"
+                className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <select
+              aria-label="Filtrer par catégorie"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-xs font-display text-slate-100"
+            >
+              <option value="ALL">Toutes Catégories</option>
+              <option value="MONSTER">Monstres</option>
+              <option value="FUSION">Fusion</option>
+              <option value="RITUAL">Rituel</option>
+              <option value="SYNCHRO">Synchro</option>
+              <option value="XYZ">Xyz</option>
+              <option value="LINK">Lien (Link)</option>
+              <option value="SPELL">Magies</option>
+              <option value="TRAP">Pièges</option>
+            </select>
+
+            <select
+              aria-label="Filtrer par archétype de personnage"
+              value={eraFilter}
+              onChange={(e) => setEraFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-xs font-display text-slate-100"
+            >
+              <option value="ALL">Tous Duellistes</option>
+              {(['Yugi', 'Kaiba', 'Joey', 'Exodia', 'Dieux', 'Extra'] as CardEraTag[]).map((era) => (
+                <option key={era} value={era}>
+                  {era}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filtrer par attribut"
+              value={attrFilter}
+              onChange={(e) => setAttrFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-xs font-display text-slate-100"
+            >
+              <option value="ALL">Tous Attributs</option>
+              {(['LUMIÈRE', 'TÉNÈBRES', 'FEU', 'EAU', 'TERRE', 'VENT', 'DIVIN'] as MonsterAttribute[]).map(
+                (a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                )
+              )}
+            </select>
+
+            <select
+              aria-label="Filtrer par niveau ou rang"
+              value={levelFilter}
+              onChange={(e) => setLevelFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-xs font-display text-slate-100"
+            >
+              <option value="ALL">Tous Niveaux</option>
+              <option value="1-4">Nv 1–4 (Sans Sacrifice)</option>
+              <option value="5-6">Nv 5–6 (1 Sacrifice)</option>
+              <option value="7-8">Nv 7–8 (2 Sacrifices)</option>
+              <option value="9+">Nv 9+ / Dieux</option>
+            </select>
+
+            <select
+              aria-label="Filtrer par rareté"
+              value={rarityFilter}
+              onChange={(e) => setRarityFilter(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-xs font-display text-slate-100"
+            >
+              <option value="ALL">Toutes Raretés</option>
+              {(['N', 'R', 'SR', 'UR', 'SHR'] as CardRarity[]).map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+
+            <label className="flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer ml-1">
+              <input
+                type="checkbox"
+                checked={ownedOnly}
+                onChange={(e) => setOwnedOnly(e.target.checked)}
+                className="accent-amber-400"
+              />
+              Possédées
+            </label>
+          </div>
+
+          {/* Animated Cards Catalog Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+            {filteredCards.map((card, idx) => {
+              const owned = profile.collection[card.id] ?? 0;
+              const isExtra = EXTRA_CATEGORIES.includes(card.category);
+              const inDeck = isExtra
+                ? (extraDeckCounts[card.id] ?? 0)
+                : (mainDeckCounts[card.id] ?? 0);
+
+              return (
+                <motion.div
+                  key={card.id}
+                  initial={{ opacity: 0, y: 14 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: Math.min(idx * 0.018, 0.28), duration: 0.24 }}
+                  whileHover={{ y: -4 }}
+                  className={`p-2 rounded-xl border flex flex-col items-center gap-1.5 transition-colors ${
+                    selectedCard.id === card.id
+                      ? 'bg-amber-500/15 border-amber-400 shadow-[0_0_20px_rgba(250,204,21,0.2)]'
+                      : 'bg-[#0c1324] border-slate-800 hover:border-slate-600'
+                  } ${owned === 0 ? 'opacity-65' : ''}`}
+                >
+                  <CardVisual
+                    card={card}
+                    size="sm"
+                    selected={selectedCard.id === card.id}
+                    onMouseEnter={() => setHoveredCard(card)}
+                    onMouseLeave={() => setHoveredCard(null)}
+                    onClick={() => {
+                      soundEngine.playMechanicalClick(1.0);
+                      setSelectedCard(card);
+                    }}
+                  />
+                  <div className="w-full flex items-center justify-between px-1 text-[10px] font-mono-num">
+                    <span className="text-slate-300">Poss. {owned}/3</span>
+                    <span className="text-amber-300 font-bold">Deck {inDeck}</span>
+                  </div>
+                  <div className="w-full grid grid-cols-2 gap-1">
+                    <motion.button
+                      type="button"
+                      disabled={inDeck === 0}
+                      whileTap={{ scale: 0.9 }}
+                      onClick={() => removeFromDeck(card)}
+                      aria-label={`Retirer ${card.name} du deck`}
+                      className="py-1 rounded bg-slate-900 hover:bg-rose-950 disabled:opacity-30 border border-slate-700 flex items-center justify-center cursor-pointer"
+                    >
+                      <Minus className="w-3 h-3 text-rose-300" />
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      disabled={inDeck >= owned || inDeck >= 3}
+                      whileTap={{ scale: 0.9 }}
+                      onClick={() => addToDeck(card)}
+                      aria-label={`Ajouter ${card.name} au deck`}
+                      className="py-1 rounded bg-slate-900 hover:bg-emerald-950 disabled:opacity-30 border border-slate-700 flex items-center justify-center cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3 text-emerald-300" />
+                    </motion.button>
+                  </div>
+                </motion.div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* RIGHT SIDEBAR: Animated Inspector, Forge, Level Curve & Deck Code */}
+        <aside className="flex flex-col gap-4">
+          {/* Card Inspector & Holographic Forge */}
+          <div className="relative millennium-frame rounded-xl p-4 flex flex-col items-center gap-3 overflow-hidden">
+            {forgePulse && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-30">
+                <div className="w-36 h-36 rounded-full border-4 border-cyan-300 animate-shockwave" />
+              </div>
+            )}
+
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={previewCard.id}
+                initial={{ opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.16 }}
+                className="flex flex-col items-center gap-3 w-full"
+              >
+                <div className="animate-levitate-gentle">
+                  <CardVisual card={previewCard} size="lg" />
+                </div>
+                <div className="w-full text-xs text-slate-300 text-center italic">
+                  « {previewCard.loreText} »
+                </div>
+              </motion.div>
+            </AnimatePresence>
+
+            <div className="w-full grid grid-cols-2 gap-2">
+              <motion.button
+                type="button"
+                disabled={selectedOwned >= 3 || profile.holoDust < selectedCard.craftCost}
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.95 }}
+                onClick={() => {
+                  const next = craftCard(profile, selectedCard.id);
+                  if (next) {
+                    soundEngine.playPackReveal(selectedCard.rarity);
+                    triggerForgeBurst();
+                    onUpdateProfile(next);
+                  }
+                }}
+                className="btn-holo-sheen py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-display text-xs font-black flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Hammer className="w-3.5 h-3.5" />
+                Forger ({selectedCard.craftCost})
+              </motion.button>
+              <motion.button
+                type="button"
+                disabled={selectedOwned <= selectedInDeck || selectedOwned === 0}
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.95 }}
+                onClick={() => {
+                  const next = disenchantCard(profile, selectedCard.id);
+                  if (next) {
+                    soundEngine.playMechanicalClick(0.85);
+                    onUpdateProfile(next);
+                  }
+                }}
+                className="py-2 rounded-lg bg-slate-900 hover:bg-rose-950 disabled:opacity-40 border border-rose-500/40 text-rose-300 font-display text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Recycler (+{selectedCard.disenchantValue})
+              </motion.button>
+            </div>
+          </div>
+
+          {/* Deck Level Curve & Composition Analytics */}
+          <div className="kaiba-panel rounded-xl p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-sm font-bold text-amber-300 flex items-center gap-1.5">
+                <Layers className="w-4 h-4" />
+                Courbe de Niveaux & Ratio
+              </h2>
+              <span className="font-mono-num text-xs text-cyan-300">
+                {profile.activeDeck.length}M / {profile.extraDeck.length}E
+              </span>
+            </div>
+
+            {/* Type Ratios */}
+            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+              <div className="p-2 rounded bg-[#090f1d] border border-amber-500/30">
+                <div className="text-[10px] text-slate-400">Monstres</div>
+                <div className="font-mono-num font-bold text-amber-300">{deckStats.monsters}</div>
+              </div>
+              <div className="p-2 rounded bg-[#090f1d] border border-emerald-500/30">
+                <div className="text-[10px] text-slate-400">Magies</div>
+                <div className="font-mono-num font-bold text-emerald-300">{deckStats.spells}</div>
+              </div>
+              <div className="p-2 rounded bg-[#090f1d] border border-fuchsia-500/30">
+                <div className="text-[10px] text-slate-400">Pièges</div>
+                <div className="font-mono-num font-bold text-fuchsia-300">{deckStats.traps}</div>
+              </div>
+            </div>
+
+            {/* Animated Level Histogram */}
+            <div className="grid grid-cols-4 gap-2 items-end h-20 pt-2">
+              {(
+                [
+                  { label: 'Nv 1-4', count: deckStats.curve.lv1_4, color: 'bg-cyan-400' },
+                  { label: 'Nv 5-6', count: deckStats.curve.lv5_6, color: 'bg-amber-400' },
+                  { label: 'Nv 7-8', count: deckStats.curve.lv7_8, color: 'bg-orange-400' },
+                  { label: 'Dieux/9+', count: deckStats.curve.lv9_plus, color: 'bg-rose-400' },
+                ] as const
+              ).map((bar) => (
+                <div key={bar.label} className="flex flex-col items-center gap-1 h-full justify-end">
+                  <span className="font-mono-num text-[10px] text-slate-300">{bar.count}</span>
+                  <div className="w-full bg-slate-900 rounded-t h-12 flex items-end overflow-hidden">
+                    <motion.div
+                      initial={{ height: 0 }}
+                      animate={{ height: `${Math.round((bar.count / deckStats.maxBar) * 100)}%` }}
+                      transition={{ type: 'spring', stiffness: 260, damping: 24 }}
+                      className={`w-full ${bar.color}`}
+                    />
+                  </div>
+                  <span className="text-[9px] font-display text-slate-400">{bar.label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Shareable Deck Code Export / Import (Pilier 07) */}
+          <div className="kaiba-panel rounded-xl p-4 flex flex-col gap-2.5">
+            <h2 className="font-display text-sm font-bold text-cyan-200">
+              Partage de Deck par Code
+            </h2>
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.96 }}
+              onClick={handleCopyDeckCode}
+              className="w-full py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {copiedCode ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              {copiedCode ? 'Code Copié !' : 'Copier le Code de mon Deck'}
+            </motion.button>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={importCode}
+                onChange={(e) => setImportCode(e.target.value)}
+                placeholder="Coller un code YGOHN-..."
+                aria-label="Code de deck à importer"
+                className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-xs text-white placeholder-slate-500"
+              />
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.04 }}
+                whileTap={{ scale: 0.95 }}
+                onClick={handleImportDeckCode}
+                aria-label="Importer le code de deck"
+                className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 font-display text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Importer
+              </motion.button>
+            </div>
+            {codeMessage && (
+              <motion.p
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="text-[11px] text-amber-300"
+              >
+                {codeMessage}
+              </motion.p>
+            )}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

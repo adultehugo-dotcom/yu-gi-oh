@@ -1,0 +1,774 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-obsidian: #070a12;
+    --bg-lapis: #0e1526;
+    --gold-millennium: #e2b346;
+    --gold-bright: #facc15;
+    --cyan-kaiba: #22d3ee;
+    --crimson-battle: #f43f5e;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-obsidian);
+    color: #f3f5f8;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Display & Tabular Numeric Utility Classes */
+.font-display {
+  font-family: 'Chakra Petch', sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Neo-Egyptian & KaibaCorp surface accents */
+.millennium-frame {
+  background: linear-gradient(165deg, rgba(16, 23, 40, 0.96) 0%, rgba(9, 13, 24, 0.98) 100%);
+  border: 1px solid rgba(226, 179, 70, 0.34);
+  box-shadow: inset 0 1px 0 rgba(250, 204, 21, 0.16), 0 14px 34px rgba(0, 0, 0, 0.55);
+}
+
+.kaiba-panel {
+  background: linear-gradient(175deg, rgba(12, 20, 36, 0.95) 0%, rgba(7, 11, 20, 0.98) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  box-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.18), 0 12px 28px rgba(0, 0, 0, 0.5);
+}
+
+/* Ambient Menu Holo Grid & Floating Energy Motes */
+.menu-holo-grid {
+  background-image: linear-gradient(rgba(34, 211, 238, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(234, 179, 8, 0.06) 1px, transparent 1px);
+  background-size: 54px 54px;
+  mask-image: radial-gradient(ellipse at center, black 25%, transparent 78%);
+}
+
+@keyframes floatMote {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.4);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(var(--drift-x, 18px), -105vh, 0) scale(1.15);
+    opacity: 0;
+  }
+}
+
+.menu-energy-mote {
+  animation: floatMote 10s linear infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes holoScanVertical {
+  0% {
+    transform: translateY(-20vh);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(115vh);
+    opacity: 0;
+  }
+}
+
+.menu-scanline {
+  animation: holoScanVertical 9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes slowSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes slowSpinReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-slow-spin {
+  animation: slowSpin 42s linear infinite;
+}
+
+.animate-slow-spin-reverse {
+  animation: slowSpinReverse 28s linear infinite;
+}
+
+/* Levitating Hero & Booster Breathing Animations */
+@keyframes levitate {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-9px);
+  }
+}
+
+.animate-levitate {
+  animation: levitate 3.4s ease-in-out infinite;
+}
+
+@keyframes levitateGentle {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(0.6deg);
+  }
+}
+
+.animate-levitate-gentle {
+  animation: levitateGentle 4.2s ease-in-out infinite;
+}
+
+/* Metallic Button & Card Sheen Sweep */
+@keyframes buttonSheen {
+  0% {
+    transform: translateX(-160%) skewX(-22deg);
+  }
+  45%,
+  100% {
+    transform: translateX(220%) skewX(-22deg);
+  }
+}
+
+.btn-holo-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-holo-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.36) 50%,
+    transparent 100%
+  );
+  animation: buttonSheen 3.6s ease-in-out infinite;
+}
+
+/* Pack Opening Explosive Shockwave & Sunburst */
+@keyframes shockwaveExpand {
+  0% {
+    transform: scale(0.15);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(3.2);
+    opacity: 0;
+  }
+}
+
+.animate-shockwave {
+  animation: shockwaveExpand 0.72s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes packAuraPulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.07);
+    opacity: 0.95;
+  }
+}
+
+.animate-pack-aura {
+  animation: packAuraPulse 2.1s ease-in-out infinite;
+}
+
+/* Story Map SVG Energy Route Flow & Beacon Pulse */
+@keyframes mapRouteFlow {
+  from {
+    stroke-dashoffset: 36;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-map-route {
+  animation: mapRouteFlow 1.8s linear infinite;
+}
+
+@keyframes beaconRing {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+.animate-beacon-ring {
+  animation: beaconRing 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+/* 3D Perspective Card Flip Container */
+.card-flip-scene {
+  perspective: 1100px;
+}
+
+.card-flip-inner {
+  transform-style: preserve-3d;
+}
+
+.card-flip-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.card-flip-back {
+  transform: rotateY(180deg);
+}
+
+/* Authentic Yu-Gi-Oh! Foil Shimmer Effects (Super / Ultra / Secret Prismatic Rare) */
+@keyframes foilSweep {
+  0% {
+    transform: translateX(-140%) rotate(18deg);
+  }
+  100% {
+    transform: translateX(180%) rotate(18deg);
+  }
+}
+
+@keyframes prismaticShift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.foil-sr::after {
+  content: '';
+  position: absolute;
+  inset: -25%;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    transparent 36%,
+    rgba(255, 255, 255, 0.24) 48%,
+    rgba(56, 189, 248, 0.24) 52%,
+    transparent 64%
+  );
+  animation: foilSweep 4.6s ease-in-out infinite;
+}
+
+.foil-ur::after {
+  content: '';
+  position: absolute;
+  inset: -25%;
+  pointer-events: none;
+  background: linear-gradient(
+    112deg,
+    transparent 30%,
+    rgba(250, 204, 21, 0.36) 46%,
+    rgba(255, 255, 255, 0.42) 51%,
+    rgba(56, 189, 248, 0.26) 57%,
+    transparent 70%
+  );
+  animation: foilSweep 3.5s ease-in-out infinite;
+}
+
+.foil-shr::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0.32;
+  background: repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.28) 0px,
+      rgba(255, 255, 255, 0.28) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(56, 189, 248, 0.25) 0px,
+      rgba(250, 204, 21, 0.25) 1px,
+      transparent 1px,
+      transparent 6px
+    );
+}
+
+.foil-shr::after {
+  content: '';
+  position: absolute;
+  inset: -25%;
+  pointer-events: none;
+  z-index: 3;
+  background: linear-gradient(
+    115deg,
+    transparent 26%,
+    rgba(250, 204, 21, 0.42) 42%,
+    rgba(34, 211, 238, 0.4) 50%,
+    rgba(232, 121, 249, 0.4) 57%,
+    transparent 74%
+  );
+  animation: foilSweep 2.8s ease-in-out infinite;
+}
+
+/* Phase Banner & Ace Cut-in Animations (compositor-only: transform + opacity) */
+@keyframes phaseSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateX(-60px) scale(0.96);
+  }
+  18% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(60px) scale(1.02);
+  }
+}
+
+.animate-phase-banner {
+  animation: phaseSlideIn 1.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes aceCutIn {
+  0% {
+    opacity: 0;
+    transform: scale(1.16);
+  }
+  15% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
+.animate-ace-cutin {
+  animation: aceCutIn 1.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Full-screen Master Duel Turn Pop-Up Banner (~1.2s visible) */
+@keyframes masterDuelTurnBackdrop {
+  0% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  84% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes masterDuelTurnRibbon {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.2) scaleX(1.06);
+  }
+  12% {
+    opacity: 1;
+    transform: scaleY(1) scaleX(1);
+  }
+  84% {
+    opacity: 1;
+    transform: scaleY(1) scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(0.28) scaleX(1.04);
+  }
+}
+
+.animate-turn-backdrop {
+  animation: masterDuelTurnBackdrop 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-turn-ribbon {
+  animation: masterDuelTurnRibbon 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Tactile Floating LP Damage & Heal Pop-Ups */
+@keyframes floatingDamageRise {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.62);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1.16);
+  }
+  32% {
+    opacity: 1;
+    transform: translateY(-14px) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-38px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-56px) scale(0.92);
+  }
+}
+
+.animate-floating-damage {
+  animation: floatingDamageRise 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* High-Clarity Playable Card & Attack-Ready Pulses */
+@keyframes playableGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 14px rgba(250, 204, 21, 0.65), 0 0 0 2px rgba(253, 224, 71, 0.95), 0 10px 22px rgba(0, 0, 0, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 28px rgba(34, 211, 238, 0.85), 0 0 0 2.5px rgba(103, 232, 249, 1), 0 14px 28px rgba(34, 211, 238, 0.3);
+  }
+}
+
+.animate-playable-glow {
+  animation: playableGlow 1.65s ease-in-out infinite;
+}
+
+@keyframes attackReadyPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 16px rgba(244, 63, 94, 0.72), 0 0 0 2px rgba(251, 113, 133, 0.95);
+  }
+  50% {
+    box-shadow: 0 0 32px rgba(250, 204, 21, 0.9), 0 0 0 3px rgba(253, 224, 71, 1);
+  }
+}
+
+.animate-attack-ready {
+  animation: attackReadyPulse 1.15s ease-in-out infinite;
+}
+
+/* Fighting-Game 2D Screen Impact Flash & Hit Callout */
+@keyframes impactFlash {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  16% {
+    opacity: 0.95;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.32);
+  }
+}
+
+.animate-impact-flash {
+  animation: impactFlash 0.52s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes hitCalloutSlam {
+  0% {
+    opacity: 0;
+    transform: scale(2.1) skewX(-12deg);
+  }
+  16% {
+    opacity: 1;
+    transform: scale(0.95) skewX(-10deg);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(1.05) skewX(-10deg);
+  }
+  78% {
+    opacity: 1;
+    transform: scale(1) skewX(-10deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.18) translateY(-16px) skewX(-10deg);
+  }
+}
+
+.animate-hit-callout {
+  animation: hitCalloutSlam 0.92s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Fighting-Game Sharp Chamfered Panel Accents */
+.chamfer-card {
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+}
+
+/* Diagonal Lightning Slash Transition on Turn & Phase Changes */
+@keyframes lightningSlashSweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-110%) skewX(-28deg) scaleY(0.6);
+  }
+  18% {
+    opacity: 1;
+    transform: translateX(0%) skewX(-28deg) scaleY(1.1);
+  }
+  52% {
+    opacity: 0.92;
+    transform: translateX(18%) skewX(-28deg) scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(125%) skewX(-28deg) scaleY(0.4);
+  }
+}
+
+.animate-lightning-slash {
+  animation: lightningSlashSweep 0.62s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* KaibaCorp Holographic Shutter Curtain & Golden Millennium Flash between Menus */
+@keyframes holoShutterTop {
+  0% {
+    transform: translateY(-102%);
+  }
+  35%,
+  62% {
+    transform: translateY(0%);
+  }
+  100% {
+    transform: translateY(-102%);
+  }
+}
+
+@keyframes holoShutterBottom {
+  0% {
+    transform: translateY(102%);
+  }
+  35%,
+  62% {
+    transform: translateY(0%);
+  }
+  100% {
+    transform: translateY(102%);
+  }
+}
+
+@keyframes holoGoldFlash {
+  0%,
+  18% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  46% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+
+.animate-holo-shutter-top {
+  animation: holoShutterTop 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-holo-shutter-bottom {
+  animation: holoShutterBottom 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-holo-gold-flash {
+  animation: holoGoldFlash 0.56s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Dramatic Lethal Slow-Motion Final Blow Banner */
+@keyframes lethalSlowMoSlam {
+  0% {
+    opacity: 0;
+    transform: scale(1.85);
+  }
+  15% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+
+.animate-lethal-slowmo {
+  animation: lethalSlowMoSlam 1.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Luminous Targeting Arrow Energy Flow */
+@keyframes targetArrowFlow {
+  from {
+    stroke-dashoffset: 36;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-target-arrow {
+  animation: targetArrowFlow 0.65s linear infinite;
+}
+
+/* High Contrast Accessibility Mode */
+body.high-contrast {
+  --bg-obsidian: #020408;
+  --bg-lapis: #070b14;
+}
+
+body.high-contrast .millennium-frame {
+  border-color: rgba(250, 204, 21, 0.85);
+}
+
+body.high-contrast .kaiba-panel {
+  border-color: rgba(34, 211, 238, 0.85);
+}
+
+/* Reduced Motion Respect (both OS preference and in-app setting) */
+@media (prefers-reduced-motion: reduce) {
+  .foil-sr::after,
+  .foil-ur::after,
+  .foil-shr::after,
+  .animate-phase-banner,
+  .animate-ace-cutin,
+  .animate-turn-backdrop,
+  .animate-turn-ribbon,
+  .animate-floating-damage,
+  .animate-playable-glow,
+  .animate-attack-ready,
+  .animate-impact-flash,
+  .animate-hit-callout,
+  .animate-lightning-slash,
+  .animate-holo-shutter-top,
+  .animate-holo-shutter-bottom,
+  .animate-holo-gold-flash,
+  .animate-lethal-slowmo,
+  .animate-target-arrow,
+  .menu-energy-mote,
+  .menu-scanline,
+  .animate-slow-spin,
+  .animate-slow-spin-reverse,
+  .animate-levitate,
+  .animate-levitate-gentle,
+  .btn-holo-sheen::after,
+  .animate-shockwave,
+  .animate-pack-aura,
+  .animate-map-route,
+  .animate-beacon-ring {
+    animation: none !important;
+  }
+}
+
+body.reduced-motion .foil-sr::after,
+body.reduced-motion .foil-ur::after,
+body.reduced-motion .foil-shr::after,
+body.reduced-motion .animate-phase-banner,
+body.reduced-motion .animate-ace-cutin,
+body.reduced-motion .animate-turn-backdrop,
+body.reduced-motion .animate-turn-ribbon,
+body.reduced-motion .animate-floating-damage,
+body.reduced-motion .animate-playable-glow,
+body.reduced-motion .animate-attack-ready,
+body.reduced-motion .animate-impact-flash,
+body.reduced-motion .animate-hit-callout,
+body.reduced-motion .animate-lightning-slash,
+body.reduced-motion .animate-holo-shutter-top,
+body.reduced-motion .animate-holo-shutter-bottom,
+body.reduced-motion .animate-holo-gold-flash,
+body.reduced-motion .animate-lethal-slowmo,
+body.reduced-motion .animate-target-arrow,
+body.reduced-motion .menu-energy-mote,
+body.reduced-motion .menu-scanline,
+body.reduced-motion .animate-slow-spin,
+body.reduced-motion .animate-slow-spin-reverse,
+body.reduced-motion .animate-levitate,
+body.reduced-motion .animate-levitate-gentle,
+body.reduced-motion .btn-holo-sheen::after,
+body.reduced-motion .animate-shockwave,
+body.reduced-motion .animate-pack-aura,
+body.reduced-motion .animate-map-route,
+body.reduced-motion .animate-beacon-ring {
+  animation: none !important;
+}
+
+/* Custom slim scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0a101d;
+}
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #d4a437;
+}
+
