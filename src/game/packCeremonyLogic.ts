@@ -30,6 +30,21 @@ export function planPackCardReveal(
       ? seedRoll
       : ((card.passcode * 31 + (cardIndex + 1) * 17) % 100) / 100;
 
+  if (actualRarity === 'FAN') {
+    const isFakeOut = roll < 0.72;
+    return {
+      actualRarity,
+      initialAuraRarity: isFakeOut ? (roll < 0.35 ? 'SR' : 'UR') : 'SHR',
+      isFakeOutUpgrade: isFakeOut,
+      riserDurationMs: isFakeOut ? 840 : 680,
+      flipDurationMs: 440,
+      triggersSlowMo: true,
+      spawns3DHologram: card.category !== 'SPELL' && card.category !== 'TRAP',
+      cameraShakeStrength: 1.0,
+      fovWarpDegrees: 17,
+    };
+  }
+
   if (actualRarity === 'SHR') {
     const isFakeOut = roll < 0.65;
     return {

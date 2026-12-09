@@ -3,6 +3,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getCard, getOfficialCardArtUrl, OFFICIAL_CARD_BACK_URL } from './cardDatabase';
 import {
   ArticulatedHoloParts,
+  HoloAnimContext,
+  HoloAnimState,
   HoloSculptBlueprint,
   animateBespoke3DHologram,
   buildBespoke3DHologramSculpture,
@@ -82,10 +84,22 @@ interface ActiveHologram {
   blueprint: HoloSculptBlueprint;
   sculptParts?: ArticulatedHoloParts;
   spawnProgress: number;
+  enterElapsed: number;
+  enterDuration: number;
+  guardImpactTimer: number;
+  canAttack: boolean;
   baseX: number;
   baseY: number;
   baseZ: number;
   combatAnim?: HoloCombatAnim;
+}
+
+interface DyingHologram {
+  holo: ActiveHologram;
+  elapsed: number;
+  duration: number;
+  gyPos: THREE.Vector3;
+  shatterColor: string;
 }
 
 interface ActiveSpellCard3D {
@@ -449,6 +463,8 @@ export class HoloArenaScene {
   private disposed = false;
 
   private holograms = new Map<string, ActiveHologram>();
+  private dyingHolograms: DyingHologram[] = [];
+  private hoveredMonsterZone: { owner: 'player' | 'opponent'; zoneIndex: number } | null = null;
   private spellMeshes = new Map<string, ActiveSpellCard3D>();
   private holoRoot = new THREE.Group();
   private fxRoot = new THREE.Group();
@@ -840,7 +856,7 @@ export class HoloArenaScene {
   ): void {
     this.inspectedZone = { owner, zoneIndex, cardId };
     this.orbitYaw = 0;
-    this.orbitPitch = -0.12;
+    this.orbitPitch = -0.06;
     this.orbitZoom = 0.72;
   }
 
@@ -857,6 +873,12 @@ export class HoloArenaScene {
     cardId: string;
   } | null {
     return this.inspectedZone;
+  }
+
+  public setHoveredMonsterZone(
+    zone: { owner: 'player' | 'opponent'; zoneIndex: number } | null
+  ): void {
+    this.hoveredMonsterZone = zone;
   }
 
   public isCameraModified(): boolean {
@@ -1665,7 +1687,7 @@ export class HoloArenaScene {
 
   private getOfficialTexture(cardId: string): THREE.Texture {
     const card = getCard(cardId);
-    const url = getOfficialCardArtUrl(card.passcode);
+    const url = card.customArtUrl || getOfficialCardArtUrl(card.passcode);
     let tex = this.cardTextures.get(url);
     if (!tex) {
       tex = this.textureLoader.load(url, undefined, undefined, () => {
@@ -1711,11 +1733,11 @@ export class HoloArenaScene {
     }
     group.add(flatCard);
 
-    // 2. Emitter Beam Cone & Rotating Holographic Rings
+    // 2. Emitter Beam Cone & Rotating Holographic Rings (restrained opacity so sculpted PBR body stays crisp!)
     const coneMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(card.holoColor),
       transparent: true,
-      opacity: slot.faceDown ? 0.14 : 0.24,
+      opacity: slot.faceDown ? 0.09 : 0.11,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
@@ -1763,6 +1785,10 @@ export class HoloArenaScene {
         rings,
         blueprint,
         spawnProgress: 0.72,
+        enterElapsed: 0.85,
+        enterDuration: 0.85,
+        guardImpactTimer: 0,
+        canAttack: false,
         baseX: pos.x,
         baseY: pos.y,
         baseZ: pos.z,
@@ -1812,7 +1838,7 @@ export class HoloArenaScene {
       new THREE.MeshBasicMaterial({
         color: new THREE.Color(attrColor),
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.56,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
@@ -1826,12 +1852,12 @@ export class HoloArenaScene {
 
     // 4. Attribute-Specific Elemental Ground Aura Vortex (FEU, EAU, TÉNÈBRES, LUMIÈRE, VENT, TERRE, DIVIN)
     const auraMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(isBoss ? 2.55 : 2.15, isBoss ? 2.55 : 2.15),
+      new THREE.PlaneGeometry(isBoss ? 2.45 : 2.05, isBoss ? 2.45 : 2.05),
       new THREE.MeshBasicMaterial({
         map: this.vfxTextures.elementalAura,
         color: new THREE.Color(attrColor),
         transparent: true,
-        opacity: card.isEgyptianGod ? 0.96 : 0.78,
+        opacity: card.isEgyptianGod ? 0.62 : 0.42,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
@@ -1857,6 +1883,10 @@ export class HoloArenaScene {
       blueprint,
       sculptParts,
       spawnProgress: 0.58,
+      enterElapsed: 0,
+      enterDuration: 0.88,
+      guardImpactTimer: 0,
+      canAttack: false,
       baseX: pos.x,
       baseY: pos.y,
       baseZ: pos.z,
@@ -2418,10 +2448,24 @@ export class HoloArenaScene {
           existing.positionMode !== slot.position ||
           existing.isGlitched !== Boolean(slot.isGlitched);
 
+        const slotCanAttack =
+          state.phase === 'BP' &&
+          state.activePlayer === owner &&
+          !slot.faceDown &&
+          slot.position === 'ATK' &&
+          !slot.hasAttacked &&
+          slot.attacksRemaining > 0;
+
         if (needsRebuild) {
           const isNewSummon = !existing || existing.cardId !== slot.cardId;
           if (existing) this.removeHologram(key);
           const created = this.buildHologramCreature(slot.cardId, owner, zoneIndex, slot);
+          created.canAttack = slotCanAttack;
+          if (!isNewSummon) {
+            // Position switch or glitch toggle shouldn't replay full summon descent
+            created.enterElapsed = created.enterDuration;
+            created.spawnProgress = 1;
+          }
           this.holoRoot.add(created.group);
           this.holograms.set(key, created);
           const worldPos = this.getMonsterZoneWorldPosition(owner, zoneIndex);
@@ -2433,6 +2477,8 @@ export class HoloArenaScene {
               : cardDef.holoColor;
             this.spawnRunicSummonCircle3D(worldPos, auraCol, created.blueprint.runicTier);
           }
+        } else if (existing) {
+          existing.canAttack = slotCanAttack;
         }
       });
     }
@@ -2446,9 +2492,6 @@ export class HoloArenaScene {
             holo.owner === 'player'
               ? new THREE.Vector3(4.65, 0.45, 1.62)
               : new THREE.Vector3(-4.65, 0.45, -1.62);
-          this.spawnGlassShatter(holo.group.position, deadCard.holoColor || '#7dd3fc', gyPos);
-          this.spawnHitSparks(holo.group.position, '#fef08a', true);
-          this.spawnParticleBurst(holo.group.position, 24);
           if (
             this.inspectedZone &&
             this.inspectedZone.owner === holo.owner &&
@@ -2456,8 +2499,25 @@ export class HoloArenaScene {
           ) {
             this.inspectedZone = null;
           }
+          if (!holo.faceDown && holo.sculptParts && !this.reducedMotion) {
+            // Dramatic 0.42s KO_FALL collapse before shattering into crystalline shards!
+            this.holograms.delete(key);
+            this.dyingHolograms.push({
+              holo,
+              elapsed: 0,
+              duration: 0.42,
+              gyPos,
+              shatterColor: deadCard.holoColor || '#7dd3fc',
+            });
+          } else {
+            this.spawnGlassShatter(holo.group.position, deadCard.holoColor || '#7dd3fc', gyPos);
+            this.spawnHitSparks(holo.group.position, '#fef08a', true);
+            this.spawnParticleBurst(holo.group.position, 24);
+            this.removeHologram(key);
+          }
+        } else {
+          this.removeHologram(key);
         }
-        this.removeHologram(key);
       }
     }
 
@@ -2539,20 +2599,20 @@ export class HoloArenaScene {
         const form = evCard?.holoForm;
         const isMelee = form === 'knight' || form === 'beast' || form === 'fiend';
 
-        // Trigger 3-Phase Fighting-Game Lunge/Cast Animation on the Attacker Hologram!
+        // Trigger 4-Phase Fighting-Game Lunge/Cast Choreography on the Attacker Hologram!
         const attackerKey = `${ev.owner}_${ev.zoneIndex ?? 2}`;
         const attackerHolo = this.holograms.get(attackerKey);
         if (attackerHolo && !this.reducedMotion) {
           attackerHolo.combatAnim = {
             mode: isMelee ? 'LUNGE' : 'CAST',
             elapsed: 0,
-            duration: isMelee ? 0.56 : 0.48,
+            duration: isMelee ? 0.78 : 0.68,
             origin: from.clone(),
             target: to.clone(),
           };
         }
 
-        // Trigger Recoil knockback if defender survived
+        // Trigger Recoil knockback + Active 3D Guard Shield vibration if defender survived!
         if (ev.targetZoneIndex !== undefined) {
           const defKey = `${oppOwner}_${ev.targetZoneIndex}`;
           const defHolo = this.holograms.get(defKey);
@@ -2560,10 +2620,13 @@ export class HoloArenaScene {
             defHolo.combatAnim = {
               mode: 'RECOIL',
               elapsed: 0,
-              duration: 0.42,
+              duration: 0.48,
               origin: to.clone(),
               target: from.clone(),
             };
+            if (defHolo.positionMode === 'DEF') {
+              defHolo.guardImpactTimer = 0.58;
+            }
           }
         }
 
@@ -2653,11 +2716,9 @@ export class HoloArenaScene {
     }
   }
 
-  private removeHologram(key: string): void {
-    const holo = this.holograms.get(key);
-    if (!holo) return;
-    this.holoRoot.remove(holo.group);
-    holo.group.traverse((child) => {
+  private disposeHologramGroup(group: THREE.Group): void {
+    this.holoRoot.remove(group);
+    group.traverse((child) => {
       if (child instanceof THREE.Mesh) {
         child.geometry.dispose();
         if (Array.isArray(child.material)) {
@@ -2667,6 +2728,12 @@ export class HoloArenaScene {
         }
       }
     });
+  }
+
+  private removeHologram(key: string): void {
+    const holo = this.holograms.get(key);
+    if (!holo) return;
+    this.disposeHologramGroup(holo.group);
     this.holograms.delete(key);
   }
 
@@ -2832,6 +2899,13 @@ export class HoloArenaScene {
         stage.position.y = this.reducedMotion ? 0 : Math.sin(elapsed * 2.4 + holo.zoneIndex) * 0.075;
       }
 
+      if (holo.enterElapsed < holo.enterDuration) {
+        holo.enterElapsed = Math.min(holo.enterDuration, holo.enterElapsed + simDt);
+      }
+      if (holo.guardImpactTimer > 0) {
+        holo.guardImpactTimer = Math.max(0, holo.guardImpactTimer - simDt);
+      }
+
       const isRecoiling = holo.combatAnim?.mode === 'RECOIL';
       const glitchAmount = Math.max(
         holo.isGlitched ? 0.55 : 0,
@@ -2846,15 +2920,65 @@ export class HoloArenaScene {
         holo.sculptParts.uniforms.uHoloTime.value = elapsed;
         holo.sculptParts.uniforms.uHoloGlitch.value = glitchAmount;
       }
+
       if (!this.reducedMotion) {
         if (holo.sculptParts) {
-          animateBespoke3DHologram(
-            holo.sculptParts,
-            holo.blueprint,
+          // Compute rival head-tracking yaw offset toward nearest opposing monster on the board
+          let nearestEnemyDx = 0;
+          let nearestDistSq = Infinity;
+          this.holograms.forEach((other) => {
+            if (other.owner === holo.owner) return;
+            const dx = other.baseX - holo.baseX;
+            const dz = other.baseZ - holo.baseZ;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < nearestDistSq) {
+              nearestDistSq = dSq;
+              nearestEnemyDx = dx;
+            }
+          });
+          const targetYawOffset =
+            nearestDistSq < Infinity
+              ? Math.max(-0.42, Math.min(0.42, nearestEnemyDx * (holo.owner === 'player' ? -0.11 : 0.11)))
+              : 0;
+
+          const isInspected =
+            this.inspectedZone !== null &&
+            this.inspectedZone.owner === holo.owner &&
+            this.inspectedZone.zoneIndex === holo.zoneIndex;
+          const isHovered =
+            this.hoveredMonsterZone !== null &&
+            this.hoveredMonsterZone.owner === holo.owner &&
+            this.hoveredMonsterZone.zoneIndex === holo.zoneIndex;
+
+          let animState: HoloAnimState = 'IDLE';
+          let stateProgress = 0;
+          if (holo.enterElapsed < holo.enterDuration) {
+            animState = 'ENTERING';
+            stateProgress = holo.enterElapsed / Math.max(0.01, holo.enterDuration);
+          } else if (holo.combatAnim && holo.combatAnim.mode !== 'RECOIL') {
+            animState = 'ATTACK_CHOREOGRAPHY';
+            stateProgress = holo.combatAnim.elapsed / Math.max(0.01, holo.combatAnim.duration);
+          } else if (holo.guardImpactTimer > 0) {
+            animState = 'GUARD_IMPACT';
+            stateProgress = 1 - holo.guardImpactTimer / 0.58;
+          } else if (isHovered || isInspected) {
+            animState = 'HOVER_OR_INSPECT';
+          } else if (holo.canAttack) {
+            animState = 'READY_TAUNT';
+          }
+
+          const animCtx: HoloAnimContext = {
             elapsed,
-            holo.zoneIndex,
-            Boolean(holo.combatAnim)
-          );
+            zoneIndex: holo.zoneIndex,
+            state: animState,
+            stateProgress,
+            isAttacking: animState === 'ATTACK_CHOREOGRAPHY',
+            isDefense: holo.positionMode === 'DEF',
+            isHoveredOrInspected: isHovered || isInspected,
+            isReadyToAttack: holo.canAttack,
+            targetYawOffset,
+          };
+          animateBespoke3DHologram(holo.sculptParts, holo.blueprint, animCtx);
         }
         holo.rings.forEach((ring, idx) => {
           ring.rotation.z += dt * (idx % 2 === 0 ? 1.25 : -1.55);
@@ -2866,6 +2990,31 @@ export class HoloArenaScene {
         }
       }
     });
+
+    // 1a. Animate Dying Holograms in dramatic KO_FALL before shattering into crystalline shards!
+    for (let i = this.dyingHolograms.length - 1; i >= 0; i--) {
+      const dying = this.dyingHolograms[i];
+      dying.elapsed += simDt;
+      const koProgress = Math.min(1, dying.elapsed / Math.max(0.01, dying.duration));
+      if (dying.holo.sculptParts) {
+        dying.holo.sculptParts.uniforms.uHoloTime.value = elapsed;
+        dying.holo.sculptParts.uniforms.uHoloGlitch.value = Math.min(1, 0.35 + koProgress * 0.85);
+        animateBespoke3DHologram(dying.holo.sculptParts, dying.holo.blueprint, {
+          elapsed,
+          zoneIndex: dying.holo.zoneIndex,
+          state: 'KO_FALL',
+          stateProgress: koProgress,
+          isDefense: false,
+        });
+      }
+      if (dying.elapsed >= dying.duration) {
+        this.spawnGlassShatter(dying.holo.group.position, dying.shatterColor, dying.gyPos);
+        this.spawnHitSparks(dying.holo.group.position, '#fef08a', true);
+        this.spawnParticleBurst(dying.holo.group.position, 28);
+        this.disposeHologramGroup(dying.holo.group);
+        this.dyingHolograms.splice(i, 1);
+      }
+    }
 
     // 1b. Animate Reactive <2000 LP Critical Magma Fissures & Storm Lightning
     if (this.isCriticalLpArena && !this.reducedMotion) {
@@ -3130,24 +3279,24 @@ export class HoloArenaScene {
       this.camera.position.copy(_vec3B);
       this.camera.lookAt(_vec3C);
     } else if (this.inspectedZone) {
-      // Close-Up 3D Hologram Inspection Mode (triggered by double-click/double-tap on a monster)
+      // Heroic Eye-Level Close-Up 3D Hologram Inspection Mode (triggered by double-click/3D button)
       const zonePos = this.getMonsterZoneWorldPosition(
         this.inspectedZone.owner,
         this.inspectedZone.zoneIndex
       );
-      const targetY = 1.62;
-      const radius = 3.55 * this.orbitZoom;
-      const yaw = this.orbitYaw + (this.reducedMotion ? 0 : Math.sin(elapsed * 0.55) * 0.24);
-      const pitch = Math.max(-0.22, Math.min(0.42, 0.14 + this.orbitPitch));
+      const targetY = 1.28;
+      const radius = 2.55 * this.orbitZoom;
+      const yaw = this.orbitYaw + (this.reducedMotion ? 0 : Math.sin(elapsed * 0.55) * 0.22);
+      const pitch = Math.max(-0.18, Math.min(0.38, 0.1 + this.orbitPitch));
 
       _vec3B.set(
         zonePos.x + Math.sin(yaw) * Math.cos(pitch) * radius,
-        targetY + Math.sin(pitch) * radius + 0.25,
+        targetY + Math.sin(pitch) * radius + 0.18,
         zonePos.z + Math.cos(yaw) * Math.cos(pitch) * radius
       );
       _vec3C.set(zonePos.x, targetY, zonePos.z);
 
-      this.camera.position.lerp(_vec3B, 1 - Math.exp(-9.5 * dt));
+      this.camera.position.lerp(_vec3B, 1 - Math.exp(-13.5 * dt));
       this.camera.lookAt(_vec3C);
     } else {
       if (this.cinematicTimer > 0 && !this.reducedMotion) {
@@ -3217,6 +3366,10 @@ export class HoloArenaScene {
     for (const key of Array.from(this.holograms.keys())) {
       this.removeHologram(key);
     }
+    for (const dying of this.dyingHolograms) {
+      this.disposeHologramGroup(dying.holo.group);
+    }
+    this.dyingHolograms = [];
     this.dragRoot.traverse((child) => {
       if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
         child.geometry.dispose();

@@ -34,6 +34,14 @@ function getAuthenticFrameStyle(card: CardDefinition): {
   titleColor: string;
   descBg: string;
 } {
+  if (card.isFanCard || card.rarity === 'FAN') {
+    return {
+      outer: 'bg-gradient-to-b from-[#0b6b53] via-[#0a3c35] to-[#1c1608] border-[#34d399] ring-1 ring-amber-300/70',
+      headerBg: 'bg-[#072c27]/90 border-[#fde047]/70',
+      titleColor: 'text-[#fef08a]',
+      descBg: 'bg-[#ecfdf5]/95 text-[#062620] border-[#10b981]',
+    };
+  }
   if (card.isEgyptianGod === 'SLIFER') {
     return {
       outer: 'bg-gradient-to-b from-[#b52c28] via-[#8c1d1a] to-[#5e1110] border-[#d99b38]',
@@ -229,7 +237,7 @@ export function CardVisual({
 
   const frame = getAuthenticFrameStyle(card);
   const foilClass =
-    card.rarity === 'SHR'
+    card.rarity === 'FAN' || card.rarity === 'SHR'
       ? 'foil-shr'
       : card.rarity === 'UR'
         ? 'foil-ur'
@@ -360,6 +368,12 @@ export function CardVisual({
             XYZ ×{xyzMaterialCount}
           </div>
         )}
+        {/* FanCard Community Creator Corner Mark */}
+        {card.isFanCard && !isCompactSize && (
+          <div className="absolute top-1 right-1 px-1.5 py-[1px] rounded-[2px] bg-[#04241e]/92 border border-emerald-300/80 text-[7px] font-display font-black tracking-wider text-amber-200 uppercase shadow">
+            FANCARD
+          </div>
+        )}
         {/* Tuner indicator on card corner */}
         {card.isTuner && !isCompactSize && (
           <div className="absolute top-1 left-1 px-1 py-[1px] rounded bg-slate-950/85 border border-cyan-300/70 text-[7px] font-display font-bold text-cyan-200">
@@ -373,8 +387,8 @@ export function CardVisual({
         <div
           className={`relative z-10 mt-1.5 px-2 py-1.5 rounded-[2px] border text-[10.5px] leading-snug ${frame.descBg}`}
         >
-          <div className="font-display font-bold text-[10px] mb-0.5 flex items-center justify-between">
-            <span>
+          <div className="font-display font-bold text-[10px] mb-0.5 flex items-center justify-between gap-1">
+            <span className="truncate">
               [
               {card.archetype
                 ? `${card.archetype}${card.isTuner ? ' / Syntoniseur' : ''}${
@@ -385,8 +399,19 @@ export function CardVisual({
                   : `Piège ${card.trapSubType ?? ''}`}
               ]
             </span>
-            <span className="font-mono-num text-[9px] opacity-75">{card.rarity}</span>
+            <span
+              className={`font-mono-num text-[9px] font-black shrink-0 ${
+                card.rarity === 'FAN' ? 'text-emerald-700' : 'opacity-75'
+              }`}
+            >
+              {card.rarity}
+            </span>
           </div>
+          {card.isFanCard && card.fanCreator && (
+            <div className="text-[9px] font-display font-bold text-emerald-800 mb-0.5 truncate">
+              Créateur Communauté : {card.fanCreator}
+            </div>
+          )}
           <p className="line-clamp-3 text-[10px] opacity-90">{card.effectText}</p>
         </div>
       )}

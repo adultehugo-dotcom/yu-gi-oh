@@ -43,9 +43,65 @@ export type MonsterRoarProfile =
   | 'blade_clang'
   | 'fiend_growl';
 
+export type SummonEntranceKind =
+  | 'sky_descent'
+  | 'runic_portal'
+  | 'cyber_materialize'
+  | 'flame_eruption';
+
+export type HoloAnimState =
+  | 'ENTERING'
+  | 'IDLE'
+  | 'READY_TAUNT'
+  | 'HOVER_OR_INSPECT'
+  | 'ATTACK_CHOREOGRAPHY'
+  | 'GUARD_IMPACT'
+  | 'KO_FALL';
+
+export interface HoloAnimContext {
+  elapsed: number;
+  zoneIndex: number;
+  state: HoloAnimState;
+  stateProgress?: number; // 0..1 for ENTERING, ATTACK_CHOREOGRAPHY, GUARD_IMPACT, KO_FALL
+  isAttacking?: boolean;
+  isDefense?: boolean;
+  isHoveredOrInspected?: boolean;
+  isReadyToAttack?: boolean;
+  targetYawOffset?: number;
+}
+
+export interface ComputedHoloPose {
+  entranceY: number;
+  entranceSpinY: number;
+  entranceScale: number;
+  torsoLeanX: number;
+  torsoBreathScale: number;
+  headYaw: number;
+  headPitch: number;
+  jawOpen: number;
+  wingBaseY: number;
+  wingFlapAngle: number;
+  wingOuterLagAngle: number;
+  armRaiseX: number;
+  weaponSwingX: number;
+  weaponSwingZ: number;
+  tailWaveAmp: number;
+  tailWaveFreq: number;
+  orbitSpeed: number;
+  shieldVisible: boolean;
+  shieldVibrate: number;
+  eyeEmissive: number;
+  rimIntensity: number;
+  chargeGlow: number;
+  koTiltX: number;
+  koSinkY: number;
+  glitchSpike: number;
+}
+
 export interface HoloSculptBlueprint {
   cardId: string;
   morphology: HoloMorphologyId;
+  entranceKind?: SummonEntranceKind;
   sculptTitle: string;
   loreHighlight: string;
   attackSignature: AttackSignatureId;
@@ -63,11 +119,13 @@ export interface SolidVisionUniforms {
   uHoloRimColor: { value: THREE.Color };
   uHoloRimIntensity: { value: number };
   uHoloGlitch: { value: number };
+  uHoloCharge: { value: number };
 }
 
 export interface ArticulatedHoloParts {
   root: THREE.Group;
   bodyGroup?: THREE.Group;
+  bodyBaseRotY?: number;
   headGroup?: THREE.Object3D;
   headBaseY?: number;
   extraHeadGroups?: THREE.Object3D[];
@@ -76,14 +134,24 @@ export interface ArticulatedHoloParts {
   torsoMesh?: THREE.Object3D;
   leftWing?: THREE.Object3D;
   rightWing?: THREE.Object3D;
+  leftWingOuter?: THREE.Object3D;
+  rightWingOuter?: THREE.Object3D;
   leftArm?: THREE.Object3D;
   rightArm?: THREE.Object3D;
   weaponGroup?: THREE.Object3D;
   tailOrCape?: THREE.Object3D;
+  tailSegments?: THREE.Object3D[];
   haloRing?: THREE.Object3D;
+  secondaryHaloRing?: THREE.Object3D;
+  orbitGroup?: THREE.Group;
+  defenseShield?: THREE.Group;
+  defenseShieldMat?: THREE.MeshStandardMaterial;
+  eyeMaterial?: THREE.MeshStandardMaterial;
   clockHands?: THREE.Object3D[];
   uniforms: SolidVisionUniforms;
 }
+
+type SurfaceTextureKind = 'scales' | 'armor' | 'fur' | 'runeCloth' | 'crystal';
 
 interface MonsterPalette {
   primary: string;
@@ -94,6 +162,266 @@ interface MonsterPalette {
   membrane: string;
   primaryMetal: number;
   primaryRough: number;
+  surfaceKind?: SurfaceTextureKind;
+}
+
+/**
+ * Resolves the signature cinematic 3D summon entrance for any morphology.
+ */
+export function resolveSummonEntranceKind(morphology: HoloMorphologyId): SummonEntranceKind {
+  switch (morphology) {
+    case 'serpentine_sky_dragon':
+    case 'solar_phoenix_god':
+    case 'twin_wing_lightning_dragon':
+    case 'three_headed_ultimate_dragon':
+      return 'sky_descent';
+    case 'arcane_dark_magician':
+    case 'forbidden_exodia_titan':
+    case 'clockwork_time_wizard':
+    case 'fluffy_kuriboh':
+      return 'runic_portal';
+    case 'cyber_psionic_android':
+    case 'dual_blade_paladin':
+      return 'cyber_materialize';
+    default:
+      return 'flame_eruption';
+  }
+}
+
+/**
+ * Pure deterministic 3D Hologram Animation Pose Calculator covering all 7 live states:
+ * ENTERING (4 archetype entrances), IDLE, READY_TAUNT, HOVER_OR_INSPECT,
+ * ATTACK_CHOREOGRAPHY (4-phase charge -> leap -> discharge -> recoil), GUARD_IMPACT, and KO_FALL.
+ */
+export function computeHoloAnimPose(
+  ctx: HoloAnimContext,
+  blueprint: HoloSculptBlueprint
+): ComputedHoloPose {
+  const { elapsed, zoneIndex, state } = ctx;
+  const p = Math.max(0, Math.min(1, ctx.stateProgress ?? 0));
+  const phase = elapsed * blueprint.breathingRate + zoneIndex * 1.1;
+  const breath = Math.sin(phase);
+  const entranceKind = blueprint.entranceKind ?? resolveSummonEntranceKind(blueprint.morphology);
+
+  const pose: ComputedHoloPose = {
+    entranceY: 0,
+    entranceSpinY: 0,
+    entranceScale: 1,
+    torsoLeanX: 0,
+    torsoBreathScale: 1 + breath * 0.036,
+    headYaw: (ctx.targetYawOffset ?? 0) * 0.65 + Math.sin(phase * 0.55) * 0.06,
+    headPitch: breath * 0.08,
+    jawOpen: Math.max(0, breath) * 0.2,
+    wingBaseY: 0.34,
+    wingFlapAngle: Math.sin(phase * 1.55) * 0.24,
+    wingOuterLagAngle: Math.sin(phase * 1.55 - 0.72) * 0.28,
+    armRaiseX: breath * 0.12,
+    weaponSwingX: 0.22 + breath * 0.06,
+    weaponSwingZ: -0.26 + Math.cos(phase * 0.9) * 0.08,
+    tailWaveAmp: 0.14,
+    tailWaveFreq: 1.0,
+    orbitSpeed: 1.05,
+    shieldVisible: Boolean(ctx.isDefense),
+    shieldVibrate: 0,
+    eyeEmissive: 2.4 + Math.sin(phase * 1.4) * 0.35,
+    rimIntensity: 1.08,
+    chargeGlow: 0,
+    koTiltX: 0,
+    koSinkY: 0,
+    glitchSpike: 0,
+  };
+
+  if (state === 'ENTERING') {
+    const easeOut = 1 - Math.pow(1 - p, 3);
+    if (entranceKind === 'sky_descent') {
+      // Swoops down from high altitude with wide braking wing-spread and impact landing crouch
+      pose.entranceY = (1 - easeOut) * 4.4;
+      pose.entranceScale = 0.55 + 0.45 * easeOut;
+      pose.wingBaseY = 0.15 + (1 - easeOut) * 0.35;
+      pose.wingFlapAngle = Math.sin(p * Math.PI * 3.5) * (0.55 * (1 - p * 0.5));
+      pose.wingOuterLagAngle = Math.sin(p * Math.PI * 3.5 - 0.6) * 0.48;
+      pose.torsoLeanX = p > 0.72 ? Math.sin(((p - 0.72) / 0.28) * Math.PI) * 0.26 : -0.18 * (1 - p);
+      pose.jawOpen = p > 0.6 ? Math.sin(((p - 0.6) / 0.4) * Math.PI) * 0.52 : 0.18;
+      pose.chargeGlow = 1 - p * 0.6;
+      pose.rimIntensity = 1.8 - p * 0.6;
+    } else if (entranceKind === 'runic_portal') {
+      // Emerges vertically out of a glowing runic portal with twisting arcane ascent
+      pose.entranceY = -1.65 * (1 - easeOut);
+      pose.entranceSpinY = (1 - easeOut) * Math.PI * 1.45;
+      pose.entranceScale = 0.35 + 0.65 * easeOut;
+      pose.armRaiseX = -0.45 * (1 - p);
+      pose.orbitSpeed = 3.2 - p * 1.8;
+      pose.chargeGlow = 1 - p * 0.55;
+      pose.rimIntensity = 1.95 - p * 0.75;
+    } else if (entranceKind === 'cyber_materialize') {
+      // Digital wireframe-to-solid scan convergence with glitch lock-in
+      pose.entranceY = (1 - easeOut) * 0.85;
+      pose.entranceScale = 0.7 + 0.3 * easeOut;
+      pose.glitchSpike = Math.max(0, 1 - p * 1.25);
+      pose.orbitSpeed = 2.8;
+      pose.chargeGlow = (1 - p) * 0.9;
+      pose.rimIntensity = 2.1 - p * 0.9;
+    } else {
+      // Flame eruption: volcanic surge up from the arena floor with roaring stance
+      pose.entranceY = -1.1 * (1 - easeOut) + Math.sin(p * Math.PI) * 0.65;
+      pose.entranceScale = 0.45 + 0.55 * easeOut;
+      pose.jawOpen = Math.sin(p * Math.PI) * 0.58;
+      pose.wingFlapAngle = Math.sin(p * Math.PI * 2.5) * 0.44;
+      pose.chargeGlow = Math.sin(p * Math.PI) * 0.95;
+      pose.rimIntensity = 1.85 - p * 0.65;
+    }
+    return pose;
+  }
+
+  if (state === 'KO_FALL') {
+    // Dramatic stagger backward -> buckle -> eyes flicker out -> glitch overload right before shatter!
+    const collapse = Math.pow(p, 1.35);
+    pose.koTiltX = -collapse * 0.82;
+    pose.koSinkY = -collapse * 0.55;
+    pose.torsoLeanX = -collapse * 0.48;
+    pose.headPitch = -0.35 * collapse;
+    pose.jawOpen = 0.46 * (1 - p * 0.4);
+    pose.wingBaseY = 0.34 + collapse * 0.42;
+    pose.wingFlapAngle = -collapse * 0.45 + Math.sin(p * 34) * 0.08;
+    pose.wingOuterLagAngle = -collapse * 0.55;
+    pose.armRaiseX = 0.55 * collapse;
+    pose.eyeEmissive = Math.max(0.05, 2.4 * (1 - p) * (Math.sin(p * 42) > -0.2 ? 1 : 0.15));
+    pose.rimIntensity = 1.2 + collapse * 1.4;
+    pose.glitchSpike = Math.min(1, 0.28 + collapse * 0.92);
+    pose.orbitSpeed = 3.8;
+    return pose;
+  }
+
+  if (state === 'ATTACK_CHOREOGRAPHY') {
+    // Full 4-phase 3D combat choreography:
+    // 0.00..0.28 Charge/Anticipation | 0.28..0.56 Leap/Lunge | 0.56..0.78 Impact/Discharge | 0.78..1.00 Recoil/Return
+    pose.orbitSpeed = 3.4;
+    if (p < 0.28) {
+      const k = p / 0.28;
+      pose.torsoLeanX = -0.28 * k;
+      pose.headPitch = -0.18 * k;
+      pose.jawOpen = 0.56 * k;
+      pose.wingBaseY = 0.34 + 0.24 * k; // pull wings tightly back
+      pose.wingFlapAngle = -0.32 * k;
+      pose.wingOuterLagAngle = -0.38 * k;
+      pose.armRaiseX = -0.68 * k;
+      pose.weaponSwingX = -0.58 * k;
+      pose.weaponSwingZ = -0.52 * k;
+      pose.chargeGlow = k;
+      pose.eyeEmissive = 2.6 + k * 2.2;
+      pose.rimIntensity = 1.2 + k * 1.1;
+    } else if (p < 0.56) {
+      const k = (p - 0.28) / 0.28;
+      pose.torsoLeanX = -0.28 + 0.74 * k;
+      pose.headPitch = -0.18 + 0.48 * k;
+      pose.jawOpen = 0.56 + 0.14 * k;
+      pose.wingBaseY = 0.58 - 0.44 * k; // explosive forward wing thrust
+      pose.wingFlapAngle = 0.52 * k;
+      pose.wingOuterLagAngle = 0.44 * k;
+      pose.armRaiseX = -0.68 + 1.15 * k;
+      pose.weaponSwingX = -0.58 + 1.48 * k;
+      pose.weaponSwingZ = -0.52 + 0.84 * k;
+      pose.chargeGlow = 1.0;
+      pose.eyeEmissive = 4.8;
+      pose.rimIntensity = 2.35;
+      pose.tailWaveAmp = 0.32;
+      pose.tailWaveFreq = 2.4;
+    } else if (p < 0.78) {
+      const k = (p - 0.56) / 0.22;
+      pose.torsoLeanX = 0.46 - 0.14 * k;
+      pose.headPitch = 0.3 - 0.08 * k;
+      pose.jawOpen = 0.68 * (1 - k * 0.25);
+      pose.wingBaseY = 0.14 + 0.1 * k;
+      pose.wingFlapAngle = 0.52 - 0.22 * k;
+      pose.wingOuterLagAngle = 0.48 - 0.18 * k;
+      pose.armRaiseX = 0.47 - 0.18 * k;
+      pose.weaponSwingX = 0.9 - 0.22 * k;
+      pose.weaponSwingZ = 0.32 - 0.18 * k;
+      pose.chargeGlow = 1.0 - k * 0.45;
+      pose.eyeEmissive = 4.2 - k * 1.0;
+      pose.rimIntensity = 2.1 - k * 0.5;
+    } else {
+      const k = (p - 0.78) / 0.22;
+      const ease = 1 - k;
+      pose.torsoLeanX = 0.32 * ease;
+      pose.headPitch = 0.22 * ease;
+      pose.jawOpen = 0.48 * ease;
+      pose.wingBaseY = 0.24 + 0.1 * k;
+      pose.wingFlapAngle = 0.3 * ease + Math.sin(phase * 1.55) * 0.24 * k;
+      pose.wingOuterLagAngle = 0.3 * ease;
+      pose.armRaiseX = 0.29 * ease;
+      pose.weaponSwingX = 0.22 + 0.46 * ease;
+      pose.weaponSwingZ = -0.26 + 0.4 * ease;
+      pose.chargeGlow = 0.55 * ease;
+      pose.eyeEmissive = 2.4 + 0.8 * ease;
+      pose.rimIntensity = 1.08 + 0.52 * ease;
+    }
+    return pose;
+  }
+
+  if (state === 'GUARD_IMPACT') {
+    const shock = Math.sin(p * Math.PI);
+    pose.shieldVisible = true;
+    pose.shieldVibrate = (1 - p) * Math.sin(p * Math.PI * 14);
+    pose.torsoLeanX = -0.26 * shock;
+    pose.wingBaseY = 0.56; // wings tucked tightly in defensive guard
+    pose.wingFlapAngle = -0.14 * shock;
+    pose.armRaiseX = -0.45; // arms braced forward against shield
+    pose.eyeEmissive = 3.2 + shock * 1.4;
+    pose.rimIntensity = 1.5 + shock * 1.1;
+    pose.chargeGlow = 0.65 * shock;
+    pose.glitchSpike = 0.42 * (1 - p);
+    return pose;
+  }
+
+  if (ctx.isDefense) {
+    // Active defense guard stance: braced crouch, wings guarding flanks, hexagonal 3D shield active
+    pose.shieldVisible = true;
+    pose.torsoLeanX = -0.12;
+    pose.wingBaseY = 0.54;
+    pose.wingFlapAngle = Math.sin(phase * 1.2) * 0.1;
+    pose.armRaiseX = -0.34;
+    pose.weaponSwingZ = 0.14;
+    pose.orbitSpeed = 0.85;
+  }
+
+  if (state === 'HOVER_OR_INSPECT' || ctx.isHoveredOrInspected) {
+    // Immediate physical heroic flare when hovering or inspecting in 3D Close-Up!
+    pose.torsoBreathScale = 1.045 + breath * 0.03;
+    pose.wingBaseY = 0.16; // spreads wings wide dramatically
+    pose.wingFlapAngle = Math.sin(phase * 2.1) * 0.34;
+    pose.wingOuterLagAngle = Math.sin(phase * 2.1 - 0.65) * 0.38;
+    pose.headYaw = Math.sin(elapsed * 1.35) * 0.14;
+    pose.headPitch = 0.08 + breath * 0.06;
+    pose.jawOpen = 0.24 + Math.max(0, breath) * 0.24;
+    pose.weaponSwingX = 0.06 + breath * 0.09;
+    pose.eyeEmissive = 3.85 + Math.sin(phase * 2.2) * 0.45;
+    pose.rimIntensity = 1.65;
+    pose.chargeGlow = 0.45;
+    pose.orbitSpeed = 2.15;
+    pose.tailWaveAmp = 0.22;
+    return pose;
+  }
+
+  if (state === 'READY_TAUNT' || ctx.isReadyToAttack) {
+    // Battle Phase combat readiness micro-taunt: aggressive lean, rhythmic energy flex!
+    const tauntPulse = 0.5 + 0.5 * Math.sin(elapsed * 4.4 + zoneIndex);
+    pose.torsoLeanX = 0.14 + tauntPulse * 0.06;
+    pose.wingBaseY = 0.22;
+    pose.wingFlapAngle = Math.sin(phase * 2.35) * 0.34;
+    pose.wingOuterLagAngle = Math.sin(phase * 2.35 - 0.7) * 0.36;
+    pose.jawOpen = 0.16 + tauntPulse * 0.26;
+    pose.weaponSwingX = 0.34 + tauntPulse * 0.18;
+    pose.armRaiseX = -0.22 - tauntPulse * 0.14;
+    pose.eyeEmissive = 3.2 + tauntPulse * 1.1;
+    pose.rimIntensity = 1.48 + tauntPulse * 0.35;
+    pose.chargeGlow = 0.35 + tauntPulse * 0.3;
+    pose.orbitSpeed = 2.0;
+    pose.tailWaveAmp = 0.22;
+    pose.tailWaveFreq = 1.45;
+  }
+
+  return pose;
 }
 
 /**
@@ -103,7 +431,7 @@ interface MonsterPalette {
 export function getHoloSculptBlueprint(card: CardDefinition): HoloSculptBlueprint {
   const id = card.id.toLowerCase();
   const name = card.name.toLowerCase();
-  const lore = `${card.loreText} ${card.effectText}`.toLowerCase();
+  const lore = `${card.loreText ?? card.lore ?? ''} ${card.effectText}`.toLowerCase();
   const level = card.level ?? card.rank ?? (card.linkRating ? card.linkRating * 2 : 4);
 
   const runicTier: 1 | 2 | 3 | 4 =
@@ -480,6 +808,112 @@ export function getHoloSculptBlueprint(card: CardDefinition): HoloSculptBlueprin
 function getMonsterPalette(card: CardDefinition, blueprint: HoloSculptBlueprint): MonsterPalette {
   const id = card.id.toLowerCase();
 
+  // Bespoke High-Definition Palettes for Community FanCards ('FAN')
+  if (id === 'fan_chronos_dragon') {
+    return {
+      primary: '#059669',
+      secondary: '#064e3b',
+      accent: '#facc15',
+      glow: '#fde047',
+      holoRim: '#34d399',
+      membrane: '#10b981',
+      primaryMetal: 0.78,
+      primaryRough: 0.2,
+      surfaceKind: 'scales',
+    };
+  }
+  if (id === 'fan_cyber_valkyrie') {
+    return {
+      primary: '#e2e8f0',
+      secondary: '#0f172a',
+      accent: '#22d3ee',
+      glow: '#38bdf8',
+      holoRim: '#06b6d4',
+      membrane: '#38bdf8',
+      primaryMetal: 0.88,
+      primaryRough: 0.16,
+      surfaceKind: 'armor',
+    };
+  }
+  if (id === 'fan_pharaoh_shadow') {
+    return {
+      primary: '#312e81',
+      secondary: '#09090b',
+      accent: '#facc15',
+      glow: '#c084fc',
+      holoRim: '#a855f7',
+      membrane: '#7c3aed',
+      primaryMetal: 0.45,
+      primaryRough: 0.42,
+      surfaceKind: 'runeCloth',
+    };
+  }
+  if (id === 'fan_kuriboh_emperor') {
+    return {
+      primary: '#4c1d95',
+      secondary: '#1e1b4b',
+      accent: '#facc15',
+      glow: '#34d399',
+      holoRim: '#10b981',
+      membrane: '#fde047',
+      primaryMetal: 0.18,
+      primaryRough: 0.72,
+      surfaceKind: 'fur',
+    };
+  }
+  if (id === 'fan_eclipse_leviathan') {
+    return {
+      primary: '#1e3a8a',
+      secondary: '#0c0a09',
+      accent: '#f97316',
+      glow: '#fbbf24',
+      holoRim: '#f97316',
+      membrane: '#ea580c',
+      primaryMetal: 0.72,
+      primaryRough: 0.24,
+      surfaceKind: 'scales',
+    };
+  }
+  if (id === 'fan_astral_knight') {
+    return {
+      primary: '#0f766e',
+      secondary: '#042f2e',
+      accent: '#67e8f9',
+      glow: '#34d399',
+      holoRim: '#2dd4bf',
+      membrane: '#34d399',
+      primaryMetal: 0.86,
+      primaryRough: 0.18,
+      surfaceKind: 'crystal',
+    };
+  }
+  if (id === 'fan_exodia_necros_prime') {
+    return {
+      primary: '#1c1917',
+      secondary: '#451a03',
+      accent: '#facc15',
+      glow: '#10b981',
+      holoRim: '#facc15',
+      membrane: '#34d399',
+      primaryMetal: 0.82,
+      primaryRough: 0.22,
+      surfaceKind: 'armor',
+    };
+  }
+  if (id === 'fan_crimson_nova_wyvern') {
+    return {
+      primary: '#be123c',
+      secondary: '#4c0519',
+      accent: '#fde047',
+      glow: '#fb7185',
+      holoRim: '#f43f5e',
+      membrane: '#fb7185',
+      primaryMetal: 0.68,
+      primaryRough: 0.25,
+      surfaceKind: 'scales',
+    };
+  }
+
   if (blueprint.morphology === 'fluffy_kuriboh') {
     return {
       primary: '#5a3921',
@@ -490,6 +924,7 @@ function getMonsterPalette(card: CardDefinition, blueprint: HoloSculptBlueprint)
       membrane: '#fde68a',
       primaryMetal: 0.08,
       primaryRough: 0.82,
+      surfaceKind: 'fur',
     };
   }
   if (blueprint.morphology === 'clockwork_time_wizard') {
@@ -736,9 +1171,200 @@ function getMonsterPalette(card: CardDefinition, blueprint: HoloSculptBlueprint)
   };
 }
 
+interface CachedSurfaceMaps {
+  bump: THREE.CanvasTexture;
+  roughness: THREE.CanvasTexture;
+}
+
+let cachedSurfaceMapBank: Record<SurfaceTextureKind, CachedSurfaceMaps> | null = null;
+
 /**
- * Creates a Solid-Vision PBR Material with real 3D lighting, specular reflections,
- * depthWrite=true sculptural solidity, AND an injected KaibaCorp Holographic Fresnel Rim + Scanline pass.
+ * Generates and caches high-definition procedural PBR bump + roughness CanvasTextures
+ * for dragon scales, engraved armor, dense fur, arcane rune cloth, and faceted crystal.
+ * Safe in headless Node (returns null when document is unavailable).
+ */
+function getProceduralHoloTextures(kind: SurfaceTextureKind): CachedSurfaceMaps | null {
+  if (typeof document === 'undefined') return null;
+  if (!cachedSurfaceMapBank) {
+    const buildMapPair = (
+      draw: (bCtx: CanvasRenderingContext2D, rCtx: CanvasRenderingContext2D, size: number) => void,
+      repeat = 2
+    ): CachedSurfaceMaps => {
+      const size = 256;
+      const bCanvas = document.createElement('canvas');
+      bCanvas.width = size;
+      bCanvas.height = size;
+      const bCtx = bCanvas.getContext('2d')!;
+
+      const rCanvas = document.createElement('canvas');
+      rCanvas.width = size;
+      rCanvas.height = size;
+      const rCtx = rCanvas.getContext('2d')!;
+
+      draw(bCtx, rCtx, size);
+
+      const bump = new THREE.CanvasTexture(bCanvas);
+      bump.wrapS = THREE.RepeatWrapping;
+      bump.wrapT = THREE.RepeatWrapping;
+      bump.repeat.set(repeat, repeat);
+
+      const roughness = new THREE.CanvasTexture(rCanvas);
+      roughness.wrapS = THREE.RepeatWrapping;
+      roughness.wrapT = THREE.RepeatWrapping;
+      roughness.repeat.set(repeat, repeat);
+      return { bump, roughness };
+    };
+
+    cachedSurfaceMapBank = {
+      scales: buildMapPair((bCtx, rCtx, s) => {
+        bCtx.fillStyle = '#383838';
+        bCtx.fillRect(0, 0, s, s);
+        rCtx.fillStyle = '#909090';
+        rCtx.fillRect(0, 0, s, s);
+        const step = 32;
+        for (let row = -1; row <= s / step + 1; row++) {
+          for (let col = -1; col <= s / step + 1; col++) {
+            const cx = col * step + (row % 2 === 0 ? 0 : step * 0.5);
+            const cy = row * (step * 0.72);
+            const g = bCtx.createRadialGradient(cx, cy - 4, 2, cx, cy, step * 0.58);
+            g.addColorStop(0, '#f2f2f2');
+            g.addColorStop(0.68, '#8a8a8a');
+            g.addColorStop(1, '#1e1e1e');
+            bCtx.fillStyle = g;
+            bCtx.beginPath();
+            bCtx.arc(cx, cy, step * 0.55, 0, Math.PI * 2);
+            bCtx.fill();
+
+            rCtx.strokeStyle = '#363636';
+            rCtx.lineWidth = 2;
+            rCtx.beginPath();
+            rCtx.arc(cx, cy, step * 0.48, 0.15, Math.PI - 0.15);
+            rCtx.stroke();
+          }
+        }
+      }, 3),
+      armor: buildMapPair((bCtx, rCtx, s) => {
+        bCtx.fillStyle = '#a0a0a0';
+        bCtx.fillRect(0, 0, s, s);
+        rCtx.fillStyle = '#525252';
+        rCtx.fillRect(0, 0, s, s);
+        // Fine brushed titanium lines
+        for (let i = 0; i < 160; i++) {
+          const y = (i / 160) * s;
+          bCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+          bCtx.fillRect(0, y, s, 1);
+        }
+        // Geometric engraved Egyptian / KaibaCorp armor plate seams & rivets
+        bCtx.strokeStyle = '#202020';
+        bCtx.lineWidth = 4;
+        bCtx.strokeRect(10, 10, s - 20, s - 20);
+        bCtx.beginPath();
+        bCtx.moveTo(0, s * 0.5);
+        bCtx.lineTo(s, s * 0.5);
+        bCtx.moveTo(s * 0.5, 0);
+        bCtx.lineTo(s * 0.5, s);
+        bCtx.stroke();
+        bCtx.strokeStyle = '#e5e5e5';
+        bCtx.lineWidth = 1.5;
+        bCtx.strokeRect(14, 14, s - 28, s - 28);
+        rCtx.strokeStyle = '#b8b8b8';
+        rCtx.lineWidth = 4;
+        rCtx.strokeRect(10, 10, s - 20, s - 20);
+      }, 2),
+      fur: buildMapPair((bCtx, rCtx, s) => {
+        bCtx.fillStyle = '#484848';
+        bCtx.fillRect(0, 0, s, s);
+        rCtx.fillStyle = '#d4d4d4';
+        rCtx.fillRect(0, 0, s, s);
+        for (let i = 0; i < 420; i++) {
+          const x = ((i * 53) % s);
+          const y = ((i * 97) % s);
+          const len = 10 + (i % 14);
+          bCtx.strokeStyle = i % 3 === 0 ? '#dcdcdc' : '#7a7a7a';
+          bCtx.lineWidth = 1.8;
+          bCtx.beginPath();
+          bCtx.moveTo(x, y);
+          bCtx.lineTo(x + ((i % 7) - 3), y + len);
+          bCtx.stroke();
+        }
+      }, 3),
+      runeCloth: buildMapPair((bCtx, rCtx, s) => {
+        bCtx.fillStyle = '#686868';
+        bCtx.fillRect(0, 0, s, s);
+        rCtx.fillStyle = '#b5b5b5';
+        rCtx.fillRect(0, 0, s, s);
+        // Fine diagonal weave + arcane glyph lines
+        bCtx.strokeStyle = '#929292';
+        bCtx.lineWidth = 1;
+        for (let i = 0; i < s; i += 8) {
+          bCtx.beginPath();
+          bCtx.moveTo(i, 0);
+          bCtx.lineTo(i, s);
+          bCtx.moveTo(0, i);
+          bCtx.lineTo(s, i);
+          bCtx.stroke();
+        }
+        bCtx.strokeStyle = '#ececec';
+        bCtx.lineWidth = 2.5;
+        bCtx.beginPath();
+        bCtx.arc(s * 0.5, s * 0.5, s * 0.34, 0, Math.PI * 2);
+        bCtx.stroke();
+        rCtx.strokeStyle = '#404040';
+        rCtx.lineWidth = 3;
+        rCtx.beginPath();
+        rCtx.arc(s * 0.5, s * 0.5, s * 0.34, 0, Math.PI * 2);
+        rCtx.stroke();
+      }, 2),
+      crystal: buildMapPair((bCtx, rCtx, s) => {
+        bCtx.fillStyle = '#888888';
+        bCtx.fillRect(0, 0, s, s);
+        rCtx.fillStyle = '#323232';
+        rCtx.fillRect(0, 0, s, s);
+        const pts = [
+          [0, 0, 128, 86, 64, 160],
+          [128, 86, 256, 0, 210, 148],
+          [64, 160, 128, 86, 210, 148],
+          [0, 256, 64, 160, 142, 256],
+          [142, 256, 210, 148, 256, 256],
+        ];
+        pts.forEach((p, idx) => {
+          bCtx.fillStyle = idx % 2 === 0 ? '#dcdcdc' : '#525252';
+          bCtx.beginPath();
+          bCtx.moveTo(p[0], p[1]);
+          bCtx.lineTo(p[2], p[3]);
+          bCtx.lineTo(p[4], p[5]);
+          bCtx.closePath();
+          bCtx.fill();
+        });
+      }, 2),
+    };
+  }
+  return cachedSurfaceMapBank[kind];
+}
+
+function inferSurfaceKind(blueprint: HoloSculptBlueprint, palette: MonsterPalette): SurfaceTextureKind {
+  if (palette.surfaceKind) return palette.surfaceKind;
+  switch (blueprint.morphology) {
+    case 'serpentine_sky_dragon':
+    case 'twin_wing_lightning_dragon':
+    case 'three_headed_ultimate_dragon':
+    case 'crimson_inferno_dragon':
+    case 'solar_phoenix_god':
+      return 'scales';
+    case 'fluffy_kuriboh':
+    case 'primal_fang_beast':
+      return 'fur';
+    case 'arcane_dark_magician':
+    case 'fiend_archdemon':
+      return 'runeCloth';
+    default:
+      return 'armor';
+  }
+}
+
+/**
+ * Creates a Solid-Vision HD PBR Material with real 3D lighting, procedural bump/roughness detail,
+ * depthWrite=true sculptural solidity, AND an injected KaibaCorp Holographic Fresnel Rim + Fine Scanlines + Charge Glow.
  */
 function createSolidVisionPbrMaterial(
   colorHex: string,
@@ -752,8 +1378,11 @@ function createSolidVisionPbrMaterial(
     opacity?: number;
     side?: THREE.Side;
     depthWrite?: boolean;
+    surfaceKind?: SurfaceTextureKind;
+    bumpScale?: number;
   } = {}
 ): THREE.MeshStandardMaterial {
+  const maps = opts.surfaceKind ? getProceduralHoloTextures(opts.surfaceKind) : null;
   const mat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(colorHex),
     metalness: opts.metalness ?? 0.45,
@@ -764,6 +1393,9 @@ function createSolidVisionPbrMaterial(
     opacity: opts.opacity ?? 1.0,
     side: opts.side ?? THREE.FrontSide,
     depthWrite: opts.depthWrite ?? !(opts.transparent ?? false),
+    bumpMap: maps?.bump ?? null,
+    bumpScale: maps ? (opts.bumpScale ?? 0.045) : 0,
+    roughnessMap: maps?.roughness ?? null,
   });
 
   mat.onBeforeCompile = (shader) => {
@@ -771,6 +1403,7 @@ function createSolidVisionPbrMaterial(
     shader.uniforms.uHoloRimColor = uniforms.uHoloRimColor;
     shader.uniforms.uHoloRimIntensity = uniforms.uHoloRimIntensity;
     shader.uniforms.uHoloGlitch = uniforms.uHoloGlitch;
+    shader.uniforms.uHoloCharge = uniforms.uHoloCharge;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -784,8 +1417,8 @@ function createSolidVisionPbrMaterial(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         if (uHoloGlitch > 0.01) {
-          float gSlice = sin(transformed.y * 28.0 + uHoloTime * 26.0) * step(0.6, fract(uHoloTime * 4.1));
-          transformed.x += gSlice * 0.08 * uHoloGlitch;
+          float gSlice = sin(transformed.y * 32.0 + uHoloTime * 28.0) * step(0.55, fract(uHoloTime * 4.5));
+          transformed.x += gSlice * 0.095 * uHoloGlitch;
         }`
       )
       .replace(
@@ -802,21 +1435,23 @@ function createSolidVisionPbrMaterial(
         uniform vec3 uHoloRimColor;
         uniform float uHoloRimIntensity;
         uniform float uHoloGlitch;
+        uniform float uHoloCharge;
         varying float vHoloWorldY;`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         float holoNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
-        float holoFresnel = pow(1.0 - holoNdv, 2.85);
-        float holoScan = 0.90 + 0.10 * sin(vHoloWorldY * 46.0 - uHoloTime * 7.5);
-        float holoSweep = smoothstep(0.95, 1.0, sin(vHoloWorldY * 4.2 - uHoloTime * 2.3));
-        vec3 holoRimCol = mix(uHoloRimColor, vec3(1.0, 0.25, 0.35), clamp(uHoloGlitch * 0.8, 0.0, 0.8));
-        totalEmissiveRadiance += holoRimCol * (holoFresnel * uHoloRimIntensity * 0.72 + holoSweep * 0.22 + uHoloGlitch * 0.38);
+        float holoFresnel = pow(1.0 - holoNdv, 3.1);
+        float holoScan = 0.90 + 0.10 * sin(vHoloWorldY * 68.0 - uHoloTime * 8.4);
+        float holoSweep = smoothstep(0.93, 1.0, sin(vHoloWorldY * 3.8 - uHoloTime * 2.6));
+        vec3 holoRimCol = mix(uHoloRimColor, vec3(1.0, 0.22, 0.34), clamp(uHoloGlitch * 0.85, 0.0, 0.85));
+        float chargeBoost = 1.0 + uHoloCharge * 0.72;
+        totalEmissiveRadiance += holoRimCol * (holoFresnel * uHoloRimIntensity * 0.44 * chargeBoost + holoSweep * (0.14 + uHoloCharge * 0.16) + uHoloGlitch * 0.36);
         diffuseColor.rgb *= holoScan;`
       );
   };
-  mat.customProgramCacheKey = () => 'solid_vision_pbr_holo_v2';
+  mat.customProgramCacheKey = () => `solid_vision_pbr_holo_v4_${opts.surfaceKind ?? 'plain'}`;
   return mat;
 }
 
@@ -999,60 +1634,72 @@ export function buildBespoke3DHologramSculpture(
   root.add(bodyGroup);
 
   const palette = getMonsterPalette(card, blueprint);
+  const surfaceKind = inferSurfaceKind(blueprint, palette);
   const uniforms: SolidVisionUniforms = {
     uHoloTime: { value: 0 },
     uHoloRimColor: { value: new THREE.Color(palette.holoRim) },
-    uHoloRimIntensity: { value: 1.05 },
+    uHoloRimIntensity: { value: 1.08 },
     uHoloGlitch: { value: baseGlitch },
+    uHoloCharge: { value: 0 },
   };
 
-  // Distinct PBR material tiers (varied metalness & roughness >= 0.25 contrast!)
+  // Distinct HD PBR material tiers with high-contrast procedural bump/roughness maps (eliminates white blowout!)
   const primaryMat = createSolidVisionPbrMaterial(palette.primary, uniforms, {
     metalness: palette.primaryMetal,
-    roughness: palette.primaryRough,
+    roughness: Math.max(0.28, palette.primaryRough),
     emissive: palette.primary,
-    emissiveIntensity: 0.16,
+    emissiveIntensity: 0.06,
+    surfaceKind,
+    bumpScale: surfaceKind === 'scales' ? 0.072 : surfaceKind === 'fur' ? 0.078 : 0.056,
   });
   const secondaryMat = createSolidVisionPbrMaterial(palette.secondary, uniforms, {
-    metalness: Math.min(0.9, palette.primaryMetal + 0.12),
-    roughness: Math.min(0.85, palette.primaryRough + 0.28),
+    metalness: Math.min(0.88, palette.primaryMetal + 0.14),
+    roughness: Math.min(0.84, palette.primaryRough + 0.24),
     emissive: palette.secondary,
-    emissiveIntensity: 0.12,
+    emissiveIntensity: 0.05,
+    surfaceKind: surfaceKind === 'fur' ? 'runeCloth' : 'armor',
+    bumpScale: 0.052,
   });
   const accentMat = createSolidVisionPbrMaterial(palette.accent, uniforms, {
-    metalness: 0.85,
+    metalness: 0.88,
     roughness: 0.2,
     emissive: palette.accent,
-    emissiveIntensity: 0.28,
+    emissiveIntensity: 0.14,
+    surfaceKind: 'crystal',
+    bumpScale: 0.036,
   });
   const eyeGlowMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(palette.glow),
     emissive: new THREE.Color(palette.glow),
-    emissiveIntensity: 2.4,
-    roughness: 0.1,
+    emissiveIntensity: 1.85,
+    roughness: 0.12,
     metalness: 0.1,
   });
   const membraneMat = createSolidVisionPbrMaterial(palette.membrane, uniforms, {
-    metalness: 0.2,
-    roughness: 0.25,
+    metalness: 0.22,
+    roughness: 0.28,
     emissive: palette.membrane,
-    emissiveIntensity: 0.62,
+    emissiveIntensity: 0.34,
     transparent: true,
-    opacity: 0.74,
+    opacity: 0.68,
     side: THREE.DoubleSide,
     depthWrite: false,
+    surfaceKind: 'crystal',
+    bumpScale: 0.024,
   });
   const darkMat = createSolidVisionPbrMaterial('#0f172a', uniforms, {
-    metalness: 0.2,
-    roughness: 0.72,
+    metalness: 0.28,
+    roughness: 0.68,
     emissive: '#020617',
-    emissiveIntensity: 0.04,
+    emissiveIntensity: 0.02,
+    surfaceKind: 'armor',
+    bumpScale: 0.032,
   });
 
   // Heroic 3/4 Stance facing the camera/center of the duel field so every 3D monster's face, eyes,
   // jaws, weapons, and spread wings are unmistakably readable from the default camera AND 360° orbit!
   if (isPlayerOwner) {
-    // Player group already has rotation.y = Math.PI; adding Math.PI ± 0.48 faces diagonally toward viewer/center
+    // Player group already has rotation.y = Math.PI; adding Math.PI ± 0.44 faces diagonally toward viewer/center
     bodyGroup.rotation.y = Math.PI + (zoneIndex <= 2 ? 0.44 : -0.44);
   } else {
     bodyGroup.rotation.y = zoneIndex <= 2 ? 0.28 : -0.28;
@@ -1067,6 +1714,8 @@ export function buildBespoke3DHologramSculpture(
   const parts: ArticulatedHoloParts = {
     root,
     bodyGroup,
+    bodyBaseRotY: bodyGroup.rotation.y,
+    eyeMaterial: eyeGlowMat,
     uniforms,
   };
 
@@ -1676,10 +2325,27 @@ export function buildBespoke3DHologramSculpture(
       bodyGroup.add(torso);
       parts.torsoMesh = torso;
 
-      // Gold Armored Chest Trim & Shoulder Mantle
-      const chestTrim = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.34, 0.32), secondaryMat);
+      // Gold Armored Chest Trim, Dark Belt Sash, Chest Gem & Layered Shoulder Pauldrons
+      const beltSash = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.042, 7, 16), darkMat);
+      beltSash.rotation.x = Math.PI / 2;
+      beltSash.position.set(0, 0.84, 0.01);
+      bodyGroup.add(beltSash);
+
+      const beltBuckle = new THREE.Mesh(new THREE.OctahedronGeometry(0.068, 0), accentMat);
+      beltBuckle.position.set(0, 0.84, 0.27);
+      bodyGroup.add(beltBuckle);
+
+      const chestTrim = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.34, 0.32), darkMat);
       chestTrim.position.set(0, 1.24, 0.04);
       bodyGroup.add(chestTrim);
+
+      const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.24, 0.35), secondaryMat);
+      chestPlate.position.set(0, 1.24, 0.05);
+      bodyGroup.add(chestPlate);
+
+      const chestGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.065, 0), eyeGlowMat);
+      chestGem.position.set(0, 1.25, 0.24);
+      bodyGroup.add(chestGem);
 
       const collar = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.055, 7, 16), accentMat);
       collar.rotation.x = Math.PI / 2;
@@ -1687,35 +2353,50 @@ export function buildBespoke3DHologramSculpture(
       bodyGroup.add(collar);
 
       for (const s of [-1, 1]) {
-        const shoulder = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.36, 5), accentMat);
-        shoulder.position.set(s * 0.38, 1.42, 0);
-        shoulder.rotation.z = s * -0.95;
+        const pauldronBase = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), darkMat);
+        pauldronBase.scale.set(1.1, 0.72, 1.0);
+        pauldronBase.position.set(s * 0.34, 1.38, 0.02);
+        bodyGroup.add(pauldronBase);
+
+        const shoulder = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.38, 5), accentMat);
+        shoulder.position.set(s * 0.42, 1.44, 0);
+        shoulder.rotation.z = s * -0.98;
         bodyGroup.add(shoulder);
       }
 
-      // Head + Glowing Arcane Eyes + Iconic Tall Curved Pointed Wizard Hat!
+      // Head + Dark Shadowed Brow + Glowing Arcane Eyes + Iconic Tall Curved Pointed Wizard Hat!
       const headGroup = new THREE.Group();
       headGroup.position.set(0, 1.66, 0.05);
-      const face = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), secondaryMat);
+      const face = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), darkMat);
       headGroup.add(face);
+      const browBand = new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.024, 6, 16), accentMat);
+      browBand.rotation.x = Math.PI / 2;
+      browBand.position.set(0, 0.075, 0.01);
+      headGroup.add(browBand);
       for (const s of [-1, 1]) {
-        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), eyeGlowMat);
-        eye.position.set(s * 0.072, 0.02, 0.16);
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), eyeGlowMat);
+        eye.scale.set(1.25, 0.75, 1.0);
+        eye.position.set(s * 0.074, 0.02, 0.165);
         headGroup.add(eye);
       }
 
       // Flared Hat Brim + Tall Curved Pointed Wizard Hat Cone
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.42, 0.045, 14), accentMat);
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 0.048, 16), accentMat);
       brim.position.set(0, 0.14, 0);
       brim.rotation.x = -0.14;
       headGroup.add(brim);
+
+      const hatBand = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.032, 6, 16), darkMat);
+      hatBand.rotation.x = Math.PI / 2 - 0.14;
+      hatBand.position.set(0, 0.19, -0.01);
+      headGroup.add(hatBand);
 
       const hatCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0.16, 0),
         new THREE.Vector3(0, 0.56, -0.06),
         new THREE.Vector3(0, 0.88, -0.26),
       ]);
-      const hatCone = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.72, 10), primaryMat);
+      const hatCone = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.72, 12), primaryMat);
       hatCone.position.set(0, 0.48, -0.06);
       hatCone.rotation.x = -0.28;
       headGroup.add(hatCone);
@@ -2106,6 +2787,221 @@ export function buildBespoke3DHologramSculpture(
     }
   }
 
+  // =========================================================================
+  // UNIVERSAL HD SCULPTURAL UPGRADES:
+  // 1. Elemental Orbital Particle Constellation & Runic Secondary Halo
+  // 2. Active 3D Hexagonal Solid-Vision Guard Shield (vibrates on DEF impact)
+  // 3. Multi-segment articulated tail wave rig for dragons & beasts
+  // 4. Bespoke Community FanCard 3D Crowns, Astrolabes & Prismatic Blades
+  // =========================================================================
+  const isBossTier =
+    card.isFanCard ||
+    card.isEgyptianGod ||
+    (card.level ?? 4) >= 7 ||
+    card.category === 'FUSION' ||
+    card.category === 'SYNCHRO' ||
+    card.category === 'XYZ' ||
+    card.category === 'LINK';
+
+  const orbitGroup = new THREE.Group();
+  orbitGroup.position.set(0, 1.18, 0);
+  const shardCount = isBossTier ? 10 : 7;
+  const orbitRadius = isBossTier ? 1.18 : 0.96;
+  const shardGeo = new THREE.OctahedronGeometry(isBossTier ? 0.068 : 0.052, 0);
+  const shardMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(palette.holoRim),
+    emissive: new THREE.Color(palette.glow),
+    emissiveIntensity: 1.65,
+    metalness: 0.35,
+    roughness: 0.15,
+    transparent: true,
+    opacity: 0.92,
+  });
+  for (let i = 0; i < shardCount; i++) {
+    const angle = (i / shardCount) * Math.PI * 2;
+    const shard = new THREE.Mesh(shardGeo, shardMat);
+    const tiltY = Math.sin(angle * 2) * 0.38;
+    shard.position.set(
+      Math.cos(angle) * orbitRadius,
+      tiltY,
+      Math.sin(angle) * orbitRadius
+    );
+    shard.scale.set(0.75, 1.55, 0.75);
+    shard.rotation.set(angle * 0.5, angle, 0.35);
+    orbitGroup.add(shard);
+  }
+  const orbitTrack = new THREE.Mesh(
+    new THREE.TorusGeometry(orbitRadius, 0.012, 6, 36),
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(palette.holoRim),
+      transparent: true,
+      opacity: isBossTier ? 0.48 : 0.28,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  orbitTrack.rotation.x = Math.PI / 2 + 0.24;
+  orbitGroup.add(orbitTrack);
+  bodyGroup.add(orbitGroup);
+  parts.orbitGroup = orbitGroup;
+
+  // Secondary counter-rotating runic halo for Bosses, Gods, Extra Deck & FanCards
+  if (isBossTier) {
+    const secHalo = new THREE.Group();
+    secHalo.position.set(0, 1.48, -0.46);
+    const outerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.92, 0.024, 8, 32),
+      accentMat
+    );
+    secHalo.add(outerRing);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.062, 0), eyeGlowMat);
+      gem.position.set(Math.cos(a) * 0.92, Math.sin(a) * 0.92, 0);
+      secHalo.add(gem);
+    }
+    bodyGroup.add(secHalo);
+    parts.secondaryHaloRing = secHalo;
+  }
+
+  // Multi-segment articulated spinal/energy tail rig for fluid wave motion on dragons/beasts
+  if (
+    !parts.tailSegments &&
+    (blueprint.morphology === 'twin_wing_lightning_dragon' ||
+      blueprint.morphology === 'three_headed_ultimate_dragon' ||
+      blueprint.morphology === 'crimson_inferno_dragon' ||
+      blueprint.morphology === 'serpentine_sky_dragon' ||
+      blueprint.morphology === 'primal_fang_beast')
+  ) {
+    const tailSegments: THREE.Object3D[] = [];
+    let parentObj: THREE.Object3D = bodyGroup;
+    for (let s = 0; s < 4; s++) {
+      const segGroup = new THREE.Group();
+      if (s === 0) {
+        segGroup.position.set(0, 0.68, -0.54);
+      } else {
+        segGroup.position.set(0, -0.05, -0.28);
+      }
+      const radiusTop = Math.max(0.035, 0.14 - s * 0.028);
+      const radiusBot = Math.max(0.02, 0.11 - s * 0.024);
+      const segMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(radiusTop, radiusBot, 0.3, 8),
+        s % 2 === 0 ? primaryMat : secondaryMat
+      );
+      segMesh.rotation.x = Math.PI / 2;
+      segMesh.position.z = -0.14;
+      segGroup.add(segMesh);
+
+      const spineFin = new THREE.Mesh(
+        new THREE.ConeGeometry(0.045 - s * 0.007, 0.16 - s * 0.02, 4),
+        accentMat
+      );
+      spineFin.position.set(0, radiusTop + 0.05, -0.14);
+      spineFin.rotation.x = -0.35;
+      segGroup.add(spineFin);
+
+      parentObj.add(segGroup);
+      tailSegments.push(segGroup);
+      parentObj = segGroup;
+    }
+    parts.tailSegments = tailSegments;
+  }
+
+  // Bespoke Community FanCard 3D Signature Ornaments (Crowns, Chronos Astrolabe, Nemes, Prism Blades)
+  if (card.id === 'fan_kuriboh_emperor') {
+    const crownGroup = new THREE.Group();
+    crownGroup.position.set(0, 1.56, 0.04);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.045, 8, 20), accentMat);
+    band.rotation.x = Math.PI / 2;
+    crownGroup.add(band);
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.22, 4), accentMat);
+      spike.position.set(Math.cos(a) * 0.22, 0.12, Math.sin(a) * 0.22);
+      crownGroup.add(spike);
+    }
+    const crownGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.08, 0), eyeGlowMat);
+    crownGem.position.set(0, 0.12, 0.24);
+    crownGroup.add(crownGem);
+    bodyGroup.add(crownGroup);
+  } else if (card.id === 'fan_chronos_dragon') {
+    const astrolabe = new THREE.Group();
+    astrolabe.position.set(0, 1.55, -0.32);
+    const ringA = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.032, 8, 36), accentMat);
+    const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.84, 0.022, 8, 30), accentMat);
+    ringB.rotation.x = Math.PI / 3;
+    ringB.rotation.y = Math.PI / 4;
+    astrolabe.add(ringA, ringB);
+    bodyGroup.add(astrolabe);
+    parts.haloRing = astrolabe;
+  } else if (card.id === 'fan_pharaoh_shadow') {
+    const medallion = new THREE.Group();
+    medallion.position.set(0, 1.24, 0.42);
+    const tri = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.24, 3), accentMat);
+    tri.rotation.x = Math.PI;
+    medallion.add(tri);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), eyeGlowMat);
+    eye.position.set(0, 0.02, 0.06);
+    medallion.add(eye);
+    bodyGroup.add(medallion);
+  } else if (card.id === 'fan_astral_knight' || card.id === 'fan_cyber_valkyrie') {
+    for (const side of [-1, 1]) {
+      const prismBlade = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), eyeGlowMat);
+      prismBlade.scale.set(0.45, 2.8, 0.32);
+      prismBlade.position.set(side * 0.88, 1.48, -0.18);
+      prismBlade.rotation.z = side * -0.28;
+      bodyGroup.add(prismBlade);
+    }
+  }
+
+  // Active 3D Hexagonal Solid-Vision Defense Buckler (visible in DEF stance & vibrates on GUARD_IMPACT)
+  const defenseShield = new THREE.Group();
+  defenseShield.position.set(0, 1.12, 0.92);
+  defenseShield.visible = false;
+  const defenseShieldMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#38bdf8'),
+    emissive: new THREE.Color('#0ea5e9'),
+    emissiveIntensity: 0.95,
+    metalness: 0.35,
+    roughness: 0.16,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const hexPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.04, 6), defenseShieldMat);
+  hexPlate.rotation.x = Math.PI / 2;
+  defenseShield.add(hexPlate);
+
+  const hexRim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.69, 0.032, 6, 6),
+    new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  defenseShield.add(hexRim);
+
+  const innerRune = new THREE.Mesh(
+    new THREE.TorusGeometry(0.38, 0.018, 6, 6),
+    new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  innerRune.position.z = 0.03;
+  defenseShield.add(innerRune);
+
+  bodyGroup.add(defenseShield);
+  parts.defenseShield = defenseShield;
+  parts.defenseShieldMat = defenseShieldMat;
+
   return parts;
 }
 
@@ -2183,82 +3079,167 @@ export function buildSpellTrap3DHologramProp(
 }
 
 /**
- * Continuous idle & combat animation for the bespoke 3D sculpted hologram parts:
- * breathing chest, flapping wings, roaring jaws (all 3 heads on Ultimate Dragon!),
- * swaying weapons, spinning halos, and clock hands.
+ * Continuous 7-state procedural animation driver for bespoke 3D sculpted hologram parts:
+ * ENTERING (4 archetype entrances), IDLE (breathing chest, wing flaps, fluid multi-segment tail,
+ * rival head-tracking, orbiting elemental crystals), READY_TAUNT, HOVER_OR_INSPECT,
+ * 4-phase ATTACK_CHOREOGRAPHY, GUARD_IMPACT (vibrating 3D hexagonal shield), and KO_FALL.
+ *
+ * Accepts either the full `HoloAnimContext` object or the legacy positional arguments
+ * `(parts, blueprint, elapsed, zoneIndex, isAttacking)` for backwards compatibility.
  */
 export function animateBespoke3DHologram(
   parts: ArticulatedHoloParts,
   blueprint: HoloSculptBlueprint,
-  elapsed: number,
-  zoneIndex: number,
-  isAttacking: boolean
+  elapsedOrCtx: number | HoloAnimContext,
+  zoneIndex = 0,
+  isAttacking = false
 ): void {
-  const phase = elapsed * blueprint.breathingRate + zoneIndex * 1.1;
-  const breath = Math.sin(phase);
-  const wingFlap = Math.sin(phase * (isAttacking ? 3.2 : 1.45));
+  const ctx: HoloAnimContext =
+    typeof elapsedOrCtx === 'number'
+      ? {
+          elapsed: elapsedOrCtx,
+          zoneIndex,
+          state: isAttacking ? 'ATTACK_CHOREOGRAPHY' : 'IDLE',
+          stateProgress: isAttacking ? 0.52 : 0,
+          isAttacking,
+        }
+      : elapsedOrCtx;
+
+  const pose = computeHoloAnimPose(ctx, blueprint);
+  const elapsed = ctx.elapsed;
+  const phase = elapsed * blueprint.breathingRate + ctx.zoneIndex * 1.1;
+
+  // Apply root bodyGroup entrance, lean, and KO collapse cleanly without touching base facing angle
+  if (parts.bodyGroup) {
+    const baseRotY = parts.bodyBaseRotY ?? parts.bodyGroup.rotation.y;
+    parts.bodyGroup.position.y = 0.18 + pose.entranceY + pose.koSinkY;
+    parts.bodyGroup.rotation.y = baseRotY + pose.entranceSpinY;
+    parts.bodyGroup.rotation.x = pose.torsoLeanX + pose.koTiltX;
+  }
 
   if (parts.torsoMesh) {
-    const s = 1 + breath * 0.032;
-    parts.torsoMesh.scale.set(s, 1 + breath * 0.025, s);
+    const s = pose.torsoBreathScale;
+    parts.torsoMesh.scale.set(s, 1 + (s - 1) * 0.8, s);
   }
 
   if (parts.headGroup && parts.headBaseY !== undefined) {
-    parts.headGroup.position.y = parts.headBaseY + breath * 0.038;
-    parts.headGroup.rotation.x = isAttacking ? 0.22 : breath * 0.075;
+    parts.headGroup.position.y = parts.headBaseY + (pose.torsoBreathScale - 1) * 1.1;
+    parts.headGroup.rotation.x = pose.headPitch;
+    parts.headGroup.rotation.y = pose.headYaw;
   }
 
   if (parts.extraHeadGroups) {
     parts.extraHeadGroups.forEach((h, idx) => {
       const altPhase = phase + (idx === 0 ? 1.3 : 2.6);
-      h.rotation.x = isAttacking ? 0.24 : Math.sin(altPhase) * 0.095;
+      h.rotation.x = pose.headPitch * 0.85 + Math.sin(altPhase) * 0.08;
+      h.rotation.y = pose.headYaw * 0.7 + Math.cos(altPhase * 0.65) * 0.12;
       h.rotation.z = Math.cos(altPhase * 0.7) * 0.06;
     });
   }
 
   if (parts.jawMesh) {
-    parts.jawMesh.rotation.x = isAttacking ? 0.42 : Math.max(0, breath) * 0.18;
+    parts.jawMesh.rotation.x = pose.jawOpen;
   }
   if (parts.extraJaws) {
     parts.extraJaws.forEach((j, idx) => {
       const altBreath = Math.sin(phase + (idx + 1) * 1.4);
-      j.rotation.x = isAttacking ? 0.4 : Math.max(0, altBreath) * 0.16;
+      j.rotation.x =
+        ctx.state === 'ATTACK_CHOREOGRAPHY' || ctx.state === 'READY_TAUNT'
+          ? pose.jawOpen * 0.95
+          : Math.max(0, altBreath) * 0.22;
     });
   }
 
   if (parts.leftWing) {
-    parts.leftWing.rotation.y = -0.34 + wingFlap * (isAttacking ? 0.42 : 0.2);
-    parts.leftWing.rotation.z = wingFlap * 0.09;
+    parts.leftWing.rotation.y = -pose.wingBaseY + pose.wingFlapAngle;
+    parts.leftWing.rotation.z = pose.wingFlapAngle * 0.38;
   }
 
   if (parts.rightWing) {
-    parts.rightWing.rotation.y = 0.34 - wingFlap * (isAttacking ? 0.42 : 0.2);
-    parts.rightWing.rotation.z = -wingFlap * 0.09;
+    parts.rightWing.rotation.y = pose.wingBaseY - pose.wingFlapAngle;
+    parts.rightWing.rotation.z = -pose.wingFlapAngle * 0.38;
+  }
+
+  if (parts.leftWingOuter) {
+    parts.leftWingOuter.rotation.y = pose.wingOuterLagAngle;
+  }
+
+  if (parts.rightWingOuter) {
+    parts.rightWingOuter.rotation.y = -pose.wingOuterLagAngle;
   }
 
   if (parts.leftArm) {
-    parts.leftArm.rotation.x = isAttacking ? -0.52 : breath * 0.12;
+    parts.leftArm.rotation.x = -pose.armRaiseX;
   }
 
   if (parts.rightArm) {
-    parts.rightArm.rotation.x = isAttacking ? -0.48 : -breath * 0.1;
+    parts.rightArm.rotation.x = -pose.armRaiseX * 0.92;
   }
 
   if (parts.weaponGroup) {
-    parts.weaponGroup.rotation.z = -0.26 + Math.cos(phase * 0.9) * 0.075;
-    parts.weaponGroup.rotation.x = isAttacking ? 0.58 : 0.22 + breath * 0.06;
+    parts.weaponGroup.rotation.z = pose.weaponSwingZ;
+    parts.weaponGroup.rotation.x = pose.weaponSwingX;
   }
 
   if (parts.tailOrCape) {
-    parts.tailOrCape.rotation.y = Math.sin(phase * 0.8) * 0.1;
+    parts.tailOrCape.rotation.y = Math.sin(phase * 0.85 * pose.tailWaveFreq) * pose.tailWaveAmp;
+    parts.tailOrCape.rotation.x = Math.cos(phase * 0.65 * pose.tailWaveFreq) * (pose.tailWaveAmp * 0.45);
+  }
+
+  if (parts.tailSegments && parts.tailSegments.length > 0) {
+    for (let i = 0; i < parts.tailSegments.length; i++) {
+      const seg = parts.tailSegments[i];
+      const wavePhase = phase * 1.15 * pose.tailWaveFreq - i * 0.72;
+      seg.rotation.y = Math.sin(wavePhase) * pose.tailWaveAmp * (0.85 + i * 0.25);
+      seg.rotation.x = Math.cos(wavePhase * 0.7) * pose.tailWaveAmp * 0.3;
+    }
   }
 
   if (parts.haloRing) {
-    parts.haloRing.rotation.z = elapsed * 0.9;
+    parts.haloRing.rotation.z = elapsed * (0.9 * pose.orbitSpeed);
+  }
+
+  if (parts.secondaryHaloRing) {
+    parts.secondaryHaloRing.rotation.z = -elapsed * (0.65 * pose.orbitSpeed);
+    parts.secondaryHaloRing.rotation.y = Math.sin(elapsed * 0.75) * 0.24;
+  }
+
+  if (parts.orbitGroup) {
+    parts.orbitGroup.rotation.y = elapsed * (0.95 * pose.orbitSpeed);
+    parts.orbitGroup.position.y = 1.18 + Math.sin(phase * 0.9) * 0.08;
+  }
+
+  if (parts.defenseShield) {
+    parts.defenseShield.visible = pose.shieldVisible;
+    if (pose.shieldVisible) {
+      const vib = pose.shieldVibrate;
+      parts.defenseShield.position.set(
+        Math.sin(elapsed * 78) * vib * 0.14,
+        1.12 + Math.cos(elapsed * 64) * vib * 0.09,
+        0.92 - vib * 0.12
+      );
+      parts.defenseShield.rotation.z = elapsed * (0.55 + vib * 4.2);
+      const pulseScale = 1 + Math.sin(elapsed * 4.2) * 0.03 + vib * 0.16;
+      parts.defenseShield.scale.setScalar(pulseScale);
+      if (parts.defenseShieldMat) {
+        parts.defenseShieldMat.emissiveIntensity = 0.95 + vib * 2.4;
+        parts.defenseShieldMat.opacity = 0.42 + vib * 0.36;
+      }
+    }
+  }
+
+  if (parts.eyeMaterial) {
+    parts.eyeMaterial.emissiveIntensity = pose.eyeEmissive;
+  }
+
+  parts.uniforms.uHoloRimIntensity.value = pose.rimIntensity;
+  parts.uniforms.uHoloCharge.value = pose.chargeGlow;
+  if (pose.glitchSpike > 0) {
+    parts.uniforms.uHoloGlitch.value = Math.max(parts.uniforms.uHoloGlitch.value, pose.glitchSpike);
   }
 
   if (parts.clockHands && parts.clockHands.length >= 2) {
-    parts.clockHands[0].rotation.z = -elapsed * 1.4;
-    parts.clockHands[1].rotation.z = -elapsed * 0.35;
+    parts.clockHands[0].rotation.z = -elapsed * (1.4 * pose.orbitSpeed);
+    parts.clockHands[1].rotation.z = -elapsed * (0.35 * pose.orbitSpeed);
   }
 }

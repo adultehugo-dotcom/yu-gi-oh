@@ -464,23 +464,45 @@ export interface PackOpenResult {
   triggeredPity: boolean;
 }
 
+export const RARITY_ORDER: Record<CardRarity, number> = {
+  N: 0,
+  R: 1,
+  SR: 2,
+  UR: 3,
+  SHR: 4,
+  FAN: 5,
+};
+
+/**
+ * Pure helper: sorts opened pack cards strictly ascending by rarity (N -> R -> SR -> UR -> SHR -> FAN)
+ * so tension escalates naturally toward the rarest final reveal.
+ */
+export function sortPackPullsByRarity<T extends { card: CardDefinition }>(pulls: T[]): T[] {
+  return [...pulls].sort((a, b) => {
+    const diff = RARITY_ORDER[a.card.rarity] - RARITY_ORDER[b.card.rarity];
+    if (diff !== 0) return diff;
+    return (a.card.atk ?? 0) - (b.card.atk ?? 0);
+  });
+}
+
 function rollRarity(
-  rates: { N: number; R: number; SR: number; UR: number; SHR: number },
+  rates: { N: number; R: number; SR: number; UR: number; SHR: number; FAN: number },
   minRarity?: CardRarity,
   rng: () => number = Math.random
 ): CardRarity {
-  const order: CardRarity[] = ['N', 'R', 'SR', 'UR', 'SHR'];
-  const r = rng() * 100;
+  const order: CardRarity[] = ['N', 'R', 'SR', 'UR', 'SHR', 'FAN'];
+  const total = order.reduce((sum, rar) => sum + (rates[rar] ?? 0), 0);
+  const r = rng() * (total > 0 ? total : 100);
   let picked: CardRarity = 'N';
   let acc = 0;
   for (const rar of order) {
-    acc += rates[rar];
+    acc += rates[rar] ?? 0;
     if (r <= acc) {
       picked = rar;
       break;
     }
   }
-  if (minRarity && order.indexOf(picked) < order.indexOf(minRarity)) {
+  if (minRarity && RARITY_ORDER[picked] < RARITY_ORDER[minRarity]) {
     return minRarity;
   }
   return picked;
@@ -503,8 +525,9 @@ export function openBoosterPack(
     ),
   };
 
-  const pool = ALL_CARDS.filter((c) => c.packIds.includes(pack.id));
-  const fallbackPool = pool.length > 0 ? pool : ALL_CARDS;
+  // Every booster draws from 100% of the global catalog (ALL_CARDS).
+  // Boosters ONLY change rarity drop rates and guaranteed minimum rarity!
+  const globalPool = ALL_CARDS;
 
   const nextPity = next.pityCounter + 1;
   const triggeredPity = nextPity >= 10;
@@ -516,20 +539,18 @@ export function openBoosterPack(
     const isLastCard = i === pack.cardsPerPack - 1;
     let rarity: CardRarity;
     if (isLastCard && triggeredPity) {
-      rarity = rng() < 0.35 ? 'SHR' : 'UR';
+      const pityRoll = rng();
+      rarity = pityRoll < 0.25 ? 'FAN' : pityRoll < 0.55 ? 'SHR' : 'UR';
     } else if (isLastCard && pack.guaranteedMinRarity) {
       rarity = rollRarity(pack.dropRates, pack.guaranteedMinRarity, rng);
     } else {
       rarity = rollRarity(pack.dropRates, undefined, rng);
     }
 
-    if (rarity === 'UR' || rarity === 'SHR') gotUrOrHigher = true;
+    if (rarity === 'UR' || rarity === 'SHR' || rarity === 'FAN') gotUrOrHigher = true;
 
-    let candidates = fallbackPool.filter((c) => c.rarity === rarity);
-    if (candidates.length === 0) {
-      candidates = ALL_CARDS.filter((c) => c.rarity === rarity);
-    }
-    if (candidates.length === 0) candidates = fallbackPool;
+    let candidates = globalPool.filter((c) => c.rarity === rarity);
+    if (candidates.length === 0) candidates = globalPool;
 
     const chosen = candidates[Math.floor(rng() * candidates.length)];
     const prevCount = next.collection[chosen.id] ?? 0;
@@ -543,6 +564,9 @@ export function openBoosterPack(
     }
   }
 
+  // Strictly sort pulled cards from most common to rarest (N -> R -> SR -> UR -> SHR -> FAN)
+  const sortedOpened = sortPackPullsByRarity(opened);
+
   next.pityCounter = gotUrOrHigher ? 0 : nextPity;
   next.seasonPassXp += 25;
   if (next.seasonPassXp >= 100) {
@@ -552,7 +576,7 @@ export function openBoosterPack(
   }
 
   saveProfile(next);
-  return { profile: next, cards: opened, triggeredPity };
+  return { profile: next, cards: sortedOpened, triggeredPity };
 }
 
 /** Generates a fair 30-card Sealed Draft Pool from 6 virtual Classic boosters */

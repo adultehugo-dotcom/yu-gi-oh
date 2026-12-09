@@ -1005,19 +1005,20 @@ class HoloSoundEngine {
    * BOOSTER PORTAL ARRIVAL (~0.68s - 0.92s, zero trumpets):
    * Dimensional portal whoosh + subtle sub-bass pressure on UR/SHR packs.
    */
-  public playPackAppear(highestRarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR' = 'SR'): void {
+  public playPackAppear(highestRarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR' | 'FAN' = 'SR'): void {
     this.stopActivePackSounds();
+    const isApex = highestRarity === 'SHR' || highestRarity === 'FAN';
     this.playProcessedPackSfx('sfx_magic_sweep', {
-      volume: highestRarity === 'SHR' ? 0.62 : 0.52,
+      volume: isApex ? 0.64 : 0.52,
       startRate: 0.85,
-      endRate: highestRarity === 'SHR' ? 1.32 : 1.16,
+      endRate: isApex ? 1.36 : 1.16,
       maxDuration: 0.68,
       filterType: 'bandpass',
       startFreq: 380,
       endFreq: 2400,
       filterQ: 1.2,
     });
-    if (highestRarity === 'UR' || highestRarity === 'SHR') {
+    if (highestRarity === 'UR' || isApex) {
       this.playProcessedPackSfx('sfx_heavy_punch', {
         volume: 0.58,
         startRate: 0.56,
@@ -1072,8 +1073,9 @@ class HoloSoundEngine {
   /**
    * EXPLOSIVE BOOSTER BREACH (~0.95s - 1.15s, crisp foil rip + anime electric arc + sub-bass shockwave)
    */
-  public playPackExplosion(highestRarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR'): void {
+  public playPackExplosion(highestRarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR' | 'FAN'): void {
     this.stopActivePackSounds();
+    const isHigh = highestRarity === 'FAN' || highestRarity === 'SHR' || highestRarity === 'UR';
 
     // 1. Crisp metallic foil tear
     this.playProcessedPackSfx('sfx_pack_tear', {
@@ -1087,15 +1089,15 @@ class HoloSoundEngine {
 
     // 2. Classic Yu-Gi-Oh! anime electric surge bursting out of the seam
     this.playProcessedPackSfx('sfx_electric_surge', {
-      volume: highestRarity === 'SHR' || highestRarity === 'UR' ? 0.72 : 0.54,
+      volume: isHigh ? 0.74 : 0.54,
       startRate: 0.95,
-      endRate: 1.32,
+      endRate: highestRarity === 'FAN' ? 1.42 : 1.32,
       maxDuration: 0.78,
       delayMs: 30,
     });
 
-    // 3. Cinematic sub-bass shockwave impact on UR/SHR (deep punch + crystal burst)
-    if (highestRarity === 'SHR' || highestRarity === 'UR') {
+    // 3. Cinematic sub-bass shockwave impact on UR/SHR/FAN (deep punch + crystal burst)
+    if (isHigh) {
       this.playProcessedPackSfx('sfx_heavy_punch', {
         volume: 0.78,
         startRate: 0.52,
@@ -1123,7 +1125,7 @@ class HoloSoundEngine {
   }
 
   /** Crisp paper card slide when presenting the next card + subtle crystal glint on high rarities */
-  public playCardWhoosh(cardIndex: number, rarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR' = 'R'): void {
+  public playCardWhoosh(cardIndex: number, rarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR' | 'FAN' = 'R'): void {
     this.stopActivePackSounds();
     const zoneIndex = Math.max(0, Math.min(4, cardIndex));
     this.playWebSfx('sfx_card_slide', {
@@ -1133,10 +1135,10 @@ class HoloSoundEngine {
       zoneIndex,
       packChannel: true,
     });
-    if (rarity === 'UR' || rarity === 'SHR') {
+    if (rarity === 'UR' || rarity === 'SHR' || rarity === 'FAN') {
       this.playProcessedPackSfx('sfx_crystal_chime', {
-        volume: 0.26,
-        startRate: rarity === 'SHR' ? 1.35 : 1.15,
+        volume: 0.28,
+        startRate: rarity === 'FAN' ? 1.48 : rarity === 'SHR' ? 1.35 : 1.15,
         maxDuration: 0.36,
         delayMs: 55,
         pan: (zoneIndex - 2) * 0.25,
@@ -1145,34 +1147,35 @@ class HoloSoundEngine {
   }
 
   /**
-   * PROGRESSIVE TENSION RISER BEFORE UR/SHR REVEAL OR FAKE-OUT UPGRADE (~0.62s - 0.85s)
+   * PROGRESSIVE TENSION RISER BEFORE UR/SHR/FAN REVEAL OR FAKE-OUT UPGRADE (~0.62s - 0.88s)
    * Sweeps pitch + resonant filter upward with electric anime energy crackling!
    */
-  public playPackTensionRiser(targetRarity: 'SR' | 'UR' | 'SHR', isFakeOut = false): void {
+  public playPackTensionRiser(targetRarity: 'SR' | 'UR' | 'SHR' | 'FAN', isFakeOut = false): void {
     const now = performance.now();
     if (now - this.lastRiserTriggerTime < 180) return;
     this.lastRiserTriggerTime = now;
     this.stopActivePackSounds();
 
-    const duration = targetRarity === 'SHR' ? 0.82 : isFakeOut ? 0.74 : 0.62;
+    const isApex = targetRarity === 'SHR' || targetRarity === 'FAN';
+    const duration = targetRarity === 'FAN' ? 0.88 : targetRarity === 'SHR' ? 0.82 : isFakeOut ? 0.74 : 0.62;
 
     // Rising resonant energy sweep
     this.playProcessedPackSfx('sfx_power_up', {
-      volume: targetRarity === 'SHR' ? 0.62 : 0.52,
+      volume: isApex ? 0.64 : 0.52,
       startRate: 0.68,
-      endRate: targetRarity === 'SHR' ? 1.65 : 1.42,
+      endRate: targetRarity === 'FAN' ? 1.76 : isApex ? 1.65 : 1.42,
       maxDuration: duration,
       filterType: 'bandpass',
       startFreq: 320,
-      endFreq: 4200,
+      endFreq: 4400,
       filterQ: 2.2,
     });
 
     // Crackle of anime electric arcs charging up
     this.playProcessedPackSfx('sfx_electric_surge', {
-      volume: targetRarity === 'SHR' ? 0.56 : 0.44,
+      volume: isApex ? 0.58 : 0.44,
       startRate: 0.85,
-      endRate: 1.48,
+      endRate: 1.52,
       maxDuration: duration * 0.92,
       delayMs: 45,
       pan: -0.25,
@@ -1180,7 +1183,7 @@ class HoloSoundEngine {
 
     // Sub-bass pressure swell underneath
     this.playProcessedPackSfx('sfx_mystic_rumble', {
-      volume: targetRarity === 'SHR' ? 0.58 : 0.46,
+      volume: isApex ? 0.6 : 0.46,
       startRate: 0.72,
       endRate: 1.08,
       maxDuration: duration,
@@ -1191,32 +1194,32 @@ class HoloSoundEngine {
   }
 
   /**
-   * FAKE-OUT AURA SHATTER & SURPRISE UPGRADE SOUND (crystal crack + high-voltage surge into UR/SHR!)
+   * FAKE-OUT AURA SHATTER & SURPRISE UPGRADE SOUND (crystal crack + high-voltage surge into UR/SHR/FAN!)
    */
-  public playPackFakeOutUpgrade(targetRarity: 'UR' | 'SHR'): void {
+  public playPackFakeOutUpgrade(targetRarity: 'UR' | 'SHR' | 'FAN'): void {
     this.stopActivePackSounds();
     // 1. Sharp glass/crystal fracture of the fake lower aura!
     this.playProcessedPackSfx('sfx_glass', {
       volume: 0.74,
       startRate: 1.28,
-      endRate: 1.42,
+      endRate: 1.44,
       maxDuration: 0.36,
       filterType: 'highpass',
       startFreq: 950,
     });
     // 2. Rapid electric surge up-sweep straight into the reveal
     this.playProcessedPackSfx('sfx_electric_surge', {
-      volume: 0.72,
+      volume: 0.74,
       startRate: 0.95,
-      endRate: targetRarity === 'SHR' ? 1.72 : 1.5,
+      endRate: targetRarity === 'FAN' ? 1.82 : targetRarity === 'SHR' ? 1.72 : 1.5,
       maxDuration: 0.56,
       delayMs: 35,
       pan: 0.2,
     });
     this.playProcessedPackSfx('sfx_power_up', {
-      volume: 0.56,
+      volume: 0.58,
       startRate: 0.9,
-      endRate: 1.68,
+      endRate: 1.72,
       maxDuration: 0.52,
       delayMs: 25,
     });
@@ -1224,36 +1227,91 @@ class HoloSoundEngine {
 
   /**
    * DYNAMIC ONE-BY-ONE CARD REVEAL SOUND DESIGN (ZERO TRUMPETS, ZERO OVERLAP):
-   * - N / R: Fast, crisp, snappy paper flip + clean single crystal ping
+   * - N: Crisp physical paper card snap + subtle holographic impulse + warm gentle low-end bass!
+   * - R: Snappy paper flip + luminous single crystal chime + subtle sheen
    * - SR: Energetic anime spark + 2-note crystalline fifth chord
    * - UR: Heavy cinematic sub-bass shockwave + anime electric arc + 3-note Golden Crystal Chord
-   * - SHR: Massive dimensional sub-bass drop + twin lightning arcs + 4-note Prismatic Crystal Cascade + glass shatter shimmer
+   * - SHR: Massive dimensional sub-bass drop + twin lightning arcs + 4-note Prismatic Crystal Cascade
+   * - FAN: Prismatic emerald-gold dimensional rift + sub-bass pulse + 5-note Celestial Harmonic Cascade
    */
-  public playPackReveal(rarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR', cardIndex?: number): void {
+  public playPackReveal(rarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR' | 'FAN', cardIndex?: number): void {
     this.stopActivePackSounds();
+    const pan = cardIndex !== undefined ? Math.max(-0.45, Math.min(0.45, (cardIndex - 2) * 0.2)) : 0;
 
     // Base crisp physical card flip
     this.playWebSfx('sfx_card_flip', {
-      volume: rarity === 'N' ? 0.62 : 0.68,
-      rate: rarity === 'N' ? 1.08 : 1.0,
-      maxDuration: 0.36,
+      volume: rarity === 'N' ? 0.74 : 0.68,
+      rate: rarity === 'N' ? 1.12 : 1.0,
+      maxDuration: 0.34,
       zoneIndex: cardIndex,
       packChannel: true,
     });
 
     if (rarity === 'N') {
-      // Fast & clean common flip (zero delay, zero clutter)
+      // SATISFYING NORMAL (N) REVEAL:
+      // 1. Crisp tactile tabletop paper snap (tight bandpass transient pop)
+      this.playProcessedPackSfx('sfx_card_slam', {
+        volume: 0.52,
+        startRate: 1.38,
+        endRate: 1.22,
+        maxDuration: 0.16,
+        delayMs: 12,
+        pan,
+        filterType: 'bandpass',
+        startFreq: 1850,
+        endFreq: 980,
+        filterQ: 1.35,
+      });
+      // 2. Subtle Solid-Vision holographic micro-impulse (short airy sheen)
+      this.playProcessedPackSfx('sfx_power_up', {
+        volume: 0.24,
+        startRate: 1.18,
+        endRate: 1.44,
+        maxDuration: 0.2,
+        delayMs: 18,
+        pan: pan * 0.6,
+        filterType: 'bandpass',
+        startFreq: 1450,
+        endFreq: 2750,
+        filterQ: 2.0,
+      });
+      this.playProcessedPackSfx('sfx_crystal_chime', {
+        volume: 0.16,
+        startRate: 1.32,
+        maxDuration: 0.24,
+        delayMs: 24,
+        pan: -pan * 0.4,
+      });
+      // 3. Warm gentle low-end bass cushion (velvety weight without stealing UR/SHR punch)
+      this.playProcessedPackSfx('sfx_heavy_punch', {
+        volume: 0.38,
+        startRate: 0.72,
+        endRate: 0.58,
+        maxDuration: 0.26,
+        delayMs: 10,
+        pan: 0,
+        filterType: 'lowpass',
+        startFreq: 175,
+      });
       return;
     }
 
     if (rarity === 'R') {
-      // Snappy single crystalline chime + subtle paper sheen (~0.52s)
+      // Snappy tactile snap + single luminous crystalline chime + warm pulse (~0.52s)
+      this.playProcessedPackSfx('sfx_heavy_punch', {
+        volume: 0.42,
+        startRate: 0.66,
+        maxDuration: 0.28,
+        delayMs: 14,
+        filterType: 'lowpass',
+        startFreq: 195,
+      });
       this.playProcessedPackSfx('sfx_crystal_chime', {
-        volume: 0.48,
-        startRate: 1.06,
+        volume: 0.52,
+        startRate: 1.08,
         maxDuration: 0.52,
         delayMs: 22,
-        pan: 0,
+        pan,
       });
       return;
     }
@@ -1362,16 +1420,38 @@ class HoloSoundEngine {
       pan: 0.28,
     });
 
-    // 3. 4-note Prismatic Crystalline Harmonic Arpeggio (Root -> 3rd -> 5th -> Octave, wide stereo)
-    const shrNotes: Array<{ rate: number; delay: number; pan: number }> = [
-      { rate: 1.0, delay: 34, pan: -0.55 },
-      { rate: 1.26, delay: 84, pan: -0.18 },
-      { rate: 1.498, delay: 136, pan: 0.18 },
-      { rate: 1.995, delay: 194, pan: 0.55 },
-    ];
-    for (const n of shrNotes) {
+    // 3. Prismatic Crystalline Harmonic Arpeggio (4 notes SHR, 5-note Celestial Cascade for FAN!)
+    const apexNotes: Array<{ rate: number; delay: number; pan: number }> =
+      rarity === 'FAN'
+        ? [
+            { rate: 1.0, delay: 30, pan: -0.62 },
+            { rate: 1.26, delay: 78, pan: -0.3 },
+            { rate: 1.498, delay: 128, pan: 0.0 },
+            { rate: 1.888, delay: 182, pan: 0.3 },
+            { rate: 2.245, delay: 238, pan: 0.62 },
+          ]
+        : [
+            { rate: 1.0, delay: 34, pan: -0.55 },
+            { rate: 1.26, delay: 84, pan: -0.18 },
+            { rate: 1.498, delay: 136, pan: 0.18 },
+            { rate: 1.995, delay: 194, pan: 0.55 },
+          ];
+    if (rarity === 'FAN') {
+      this.playProcessedPackSfx('sfx_magic_sweep', {
+        volume: 0.58,
+        startRate: 0.92,
+        endRate: 1.65,
+        maxDuration: 0.92,
+        delayMs: 36,
+        filterType: 'bandpass',
+        startFreq: 540,
+        endFreq: 4200,
+        filterQ: 1.6,
+      });
+    }
+    for (const n of apexNotes) {
       this.playProcessedPackSfx('sfx_crystal_chime', {
-        volume: 0.54,
+        volume: rarity === 'FAN' ? 0.58 : 0.54,
         startRate: n.rate,
         maxDuration: 0.96,
         delayMs: n.delay,

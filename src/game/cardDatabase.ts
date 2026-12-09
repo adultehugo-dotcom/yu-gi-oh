@@ -1,4 +1,5 @@
-import { BoosterPackDef, CardDefinition, DeckPreset } from './types';
+import { BoosterPackDef, CardDefinition, DeckPreset, SpellSubType, TrapSubType } from './types';
+import { EXPANSION_CARDS } from './cardExpansion';
 
 export const ART_ASSETS = {
   titleBg: '/src/assets/images/title_bg_1796663677462.jpg',
@@ -1433,59 +1434,82 @@ export const CARD_DATABASE: Record<string, CardDefinition> = {
     craftCost: 135,
     disenchantValue: 45,
   },
+  ...Object.fromEntries(
+    Object.entries(EXPANSION_CARDS).map(([key, raw]) => {
+      const normalized: CardDefinition = {
+        ...raw,
+        archetype: raw.archetype ?? raw.monsterType,
+        loreText: raw.loreText ?? raw.lore ?? raw.effectText,
+        eraTag: raw.eraTag ?? (raw.isFanCard ? 'FanCard' : raw.category === 'SYNCHRO' || raw.category === 'XYZ' || raw.category === 'LINK' ? 'Extra' : 'Classique'),
+        spellSubType:
+          raw.spellSubType ??
+          (raw.category === 'SPELL' ? ((raw.spellTrapSubType as SpellSubType | undefined) ?? 'NORMALE') : undefined),
+        trapSubType:
+          raw.trapSubType ??
+          (raw.category === 'TRAP' ? ((raw.spellTrapSubType as TrapSubType | undefined) ?? 'NORMALE') : undefined),
+      };
+      return [key, normalized];
+    })
+  ),
 };
 
 export const ALL_CARDS: CardDefinition[] = Object.values(CARD_DATABASE);
 
+/**
+ * Tous les boosters tirent dans 100% du catalogue global (ALL_CARDS : 155+ cartes officielles + FanCards).
+ * Seuls les taux de drop par rareté (N -> R -> SR -> UR -> SHR -> FAN) et la garantie changent entre boosters !
+ */
 export const BOOSTER_PACKS: BoosterPackDef[] = [
   {
     id: 'pack_kaiba',
-    name: 'Légende du Dragon Blanc',
-    subtitle: 'Seto Kaiba · Dragons · Rituel & Fusion Ultime',
+    name: 'Booster Classique · Duel Monsters',
+    subtitle: '100% Catalogue Global · Taux Standard · Idéal pour débuter',
     costGems: 150,
     cardsPerPack: 5,
     accentHex: '#38bdf8',
     coverCardId: 'dragon_blanc_yeux_bleus',
-    dropRates: { N: 45, R: 31, SR: 15, UR: 7, SHR: 2 },
+    dropRates: { N: 44, R: 30, SR: 15, UR: 7, SHR: 3, FAN: 1 },
     description:
-      'Invoquez le Dragon Blanc aux Yeux Bleus, le Dragon Ultime, le Paladin Rituel et Raigeki.',
+      'Tire parmi les 155+ cartes du jeu (Classiques, GX, 5D’s, Dieux & FanCards) avec les taux d’ouverture standards.',
   },
   {
     id: 'pack_yugi',
-    name: 'Sanctuaire du Magicien Sombre',
-    subtitle: 'Yugi Muto · Magiciens · Pièges & Lustre Noir',
-    costGems: 150,
+    name: 'Booster Élite · Sanctuaire Arcanique',
+    subtitle: '100% Catalogue Global · 1 R+ Garantie · Chasse SR / UR',
+    costGems: 220,
     cardsPerPack: 5,
     accentHex: '#a855f7',
     coverCardId: 'magicien_sombre',
-    dropRates: { N: 45, R: 31, SR: 15, UR: 7, SHR: 2 },
+    guaranteedMinRarity: 'R',
+    dropRates: { N: 28, R: 31, SR: 22, UR: 11, SHR: 5, FAN: 3 },
     description:
-      'Dominez avec le Magicien Sombre, la Magicienne des Ténèbres, Soldat du Lustre Noir et Force de Miroir.',
+      'Même catalogue global complet avec des probabilités nettement boostées sur les Super Rares, Ultra Rares et FanCards.',
   },
   {
     id: 'pack_joey',
-    name: 'Flamme des Yeux Rouges & Exodia',
-    subtitle: 'Joey Wheeler · Yeux Rouges · Jinzo & 5 Pièces d’Exodia',
-    costGems: 150,
+    name: 'Booster Légende · Battle City Ultra',
+    subtitle: '100% Catalogue Global · 1 SR+ Garantie · Fort taux UR / SHR',
+    costGems: 320,
     cardsPerPack: 5,
     accentHex: '#f43f5e',
     coverCardId: 'dragon_noir_yeux_rouges',
-    dropRates: { N: 44, R: 32, SR: 15, UR: 7, SHR: 2 },
+    guaranteedMinRarity: 'SR',
+    dropRates: { N: 14, R: 22, SR: 30, UR: 19, SHR: 9, FAN: 6 },
     description:
-      'Libérez le Dragon Noir aux Yeux Rouges, Jinzo, le Dragon Millénaire et assemblez les 5 pièces d’Exodia.',
+      'Booster haute volatilité garantissant au moins 1 SR+ par ouverture et multipliant les chances de Boss UR, SHR & FanCard.',
   },
   {
     id: 'pack_dieux',
-    name: 'Reliques des Dieux Égyptiens',
-    subtitle: '1 SR+ Garantie · Slifer · Obelisk · Râ · Synchro/Xyz/Link',
-    costGems: 280,
+    name: 'Coffret Divin & FanCards Prismatiques',
+    subtitle: '100% Catalogue Global · 1 UR+ Garantie · Taux FAN & SHR Maximal',
+    costGems: 460,
     cardsPerPack: 5,
-    accentHex: '#eab308',
-    coverCardId: 'slifer_dragon_ciel',
-    guaranteedMinRarity: 'SR',
-    dropRates: { N: 20, R: 32, SR: 26, UR: 14, SHR: 8 },
+    accentHex: '#10b981',
+    coverCardId: 'fan_chronos_dragon',
+    guaranteedMinRarity: 'UR',
+    dropRates: { N: 6, R: 12, SR: 22, UR: 28, SHR: 18, FAN: 14 },
     description:
-      'Coffret prestigieux contenant les 3 Dieux Égyptiens et les invocations Extra Deck avancées (Synchro, Xyz, Lien).',
+      'Coffret suprême ouvrant tout le catalogue global avec 1 Ultra Rare+ garantie et le taux le plus élevé du jeu sur les Dieux SHR et FanCards.',
   },
 ];
 

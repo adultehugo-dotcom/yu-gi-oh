@@ -9,7 +9,7 @@ import {
   Sparkles,
   Star,
 } from 'lucide-react';
-import { BOOSTER_PACKS, getCard } from '../game/cardDatabase';
+import { ALL_CARDS, BOOSTER_PACKS, getCard } from '../game/cardDatabase';
 import {
   COSMETIC_SHOP_ITEMS,
   CosmeticShopItem,
@@ -75,10 +75,10 @@ export function PackShopView({ profile, onUpdateProfile }: PackShopViewProps) {
       <div className="relative z-10 px-6 pt-5 pb-1 max-w-[1380px] w-full mx-auto flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-black text-amber-300">
-            Boutique KaibaCorp & Boosters Classiques
+            Boutique KaibaCorp & Boosters Globaux ({ALL_CARDS.length} Cartes)
           </h1>
           <p className="text-xs text-slate-300">
-            Monétisation Zéro Pay-to-Win · Compteur Pity UR/SHR garanti · 100 % des cartes forgeables
+            100 % du catalogue global dans chaque booster · Tirage trié par rareté (N → FAN) · Seuls les taux de drop varient
           </p>
         </div>
       </div>
@@ -200,12 +200,41 @@ export function PackShopView({ profile, onUpdateProfile }: PackShopViewProps) {
                       <p className="text-xs text-cyan-300 font-medium mt-0.5">{pack.subtitle}</p>
                       <p className="text-xs text-slate-300 mt-2 leading-relaxed">{pack.description}</p>
 
-                      {/* Transparent Odds Table */}
-                      <div className="mt-3 grid grid-cols-5 gap-1 text-center text-[10px] font-mono-num">
-                        {(['N', 'R', 'SR', 'UR', 'SHR'] as const).map((rar) => (
-                          <div key={rar} className="py-1 rounded bg-[#090f1d] border border-slate-800">
-                            <div className="text-slate-400">{rar}</div>
-                            <div className="text-amber-300 font-bold">{pack.dropRates[rar]}%</div>
+                      {/* Transparent Odds Table (6 rarities: N -> R -> SR -> UR -> SHR -> FAN) */}
+                      <div className="mt-3 grid grid-cols-6 gap-1 text-center text-[10px] font-mono-num">
+                        {(['N', 'R', 'SR', 'UR', 'SHR', 'FAN'] as const).map((rar) => (
+                          <div
+                            key={rar}
+                            className={`py-1 rounded border ${
+                              rar === 'FAN'
+                                ? 'bg-emerald-950/60 border-emerald-500/45'
+                                : rar === 'SHR'
+                                  ? 'bg-fuchsia-950/50 border-fuchsia-500/40'
+                                  : 'bg-[#090f1d] border-slate-800'
+                            }`}
+                          >
+                            <div
+                              className={
+                                rar === 'FAN'
+                                  ? 'text-emerald-300 font-bold'
+                                  : rar === 'SHR'
+                                    ? 'text-fuchsia-300 font-bold'
+                                    : 'text-slate-400'
+                              }
+                            >
+                              {rar}
+                            </div>
+                            <div
+                              className={`font-bold ${
+                                rar === 'FAN'
+                                  ? 'text-emerald-200'
+                                  : rar === 'SHR'
+                                    ? 'text-fuchsia-200'
+                                    : 'text-amber-300'
+                              }`}
+                            >
+                              {pack.dropRates[rar]}%
+                            </div>
                           </div>
                         ))}
                       </div>

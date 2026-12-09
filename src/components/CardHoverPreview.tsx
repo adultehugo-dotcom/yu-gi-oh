@@ -40,7 +40,13 @@ export function CardHoverPreview({
           {isPinned ? 'Carte Épinglée' : 'Aperçu Instantané'}
         </span>
         <div className="flex items-center gap-2">
-          <span className="font-mono-num text-[10px] text-cyan-300">{card.rarity}</span>
+          <span
+            className={`font-mono-num text-[10px] font-black ${
+              card.rarity === 'FAN' ? 'text-emerald-300' : 'text-cyan-300'
+            }`}
+          >
+            {card.rarity === 'FAN' ? 'FANCARD' : card.rarity}
+          </span>
           {isPinned && onUnpin && (
             <button
               type="button"
@@ -57,6 +63,16 @@ export function CardHoverPreview({
       <CardVisual card={card} size="lg" />
 
       <div className="w-full px-2.5 py-2 rounded-lg bg-[#080e1c] border border-slate-800/90 text-[11px] leading-snug text-slate-200">
+        {card.isFanCard && (
+          <div className="mb-1.5 pb-1.5 border-b border-emerald-500/30 flex flex-col gap-0.5">
+            <div className="text-[10px] font-display font-black text-emerald-300 uppercase tracking-wider">
+              FanCard Communautaire · Par {card.fanCreator ?? '@Communauté'}
+            </div>
+            {card.fanOriginNote && (
+              <div className="text-[9.5px] text-amber-200/85">{card.fanOriginNote}</div>
+            )}
+          </div>
+        )}
         <div className="flex items-center justify-between text-[10px] font-display font-bold text-cyan-300">
           <span>
             {card.attribute ? `${card.attribute} · ` : ''}

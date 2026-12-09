@@ -26,14 +26,23 @@ export type MonsterArchetype =
   | 'Bête'
   | 'Bête Divine'
   | 'Insecte'
-  | 'Aqua';
+  | 'Aqua'
+  | 'Rocher'
+  | 'Tonnerre'
+  | 'Pyro'
+  | 'Serpent de Mer'
+  | 'Bête Ailée'
+  | 'Bête-Guerrier'
+  | 'Zombie'
+  | 'Elfe'
+  | 'Cyberse';
 
-export type CardRarity = 'N' | 'R' | 'SR' | 'UR' | 'SHR';
+export type CardRarity = 'N' | 'R' | 'SR' | 'UR' | 'SHR' | 'FAN';
 
-export type SpellSubType = 'NORMALE' | 'ÉQUIPEMENT' | 'TERRAIN' | 'RITUEL' | 'JEU-RAPIDE';
-export type TrapSubType = 'NORMALE' | 'CONTRE' | 'CONTINUE';
+export type SpellSubType = 'NORMALE' | 'ÉQUIPEMENT' | 'TERRAIN' | 'RITUEL' | 'JEU-RAPIDE' | 'CONTINUE';
+export type TrapSubType = 'NORMALE' | 'CONTRE' | 'CONTRE-PIÈGE' | 'CONTINUE';
 
-export type CardEraTag = 'Yugi' | 'Kaiba' | 'Joey' | 'Exodia' | 'Dieux' | 'Extra';
+export type CardEraTag = 'Yugi' | 'Kaiba' | 'Joey' | 'Exodia' | 'Dieux' | 'Extra' | 'Classique' | 'GX' | '5Ds' | 'FanCard';
 
 export type CardEffectType =
   | 'NONE'
@@ -55,7 +64,15 @@ export type CardEffectType =
   | 'LINK_BOOST'
   | 'DESTROY_ALL_MONSTERS'
   | 'DESTROY_OPP_MONSTERS'
+  | 'DESTROY_ONE_OPP_MONSTER'
+  | 'DESTROY_BACKROW'
   | 'DRAW_TWO'
+  | 'DRAW_CARDS'
+  | 'BURN_DAMAGE'
+  | 'HEAL_LP'
+  | 'BUFF_ALL_OWN'
+  | 'FIELD_BUFF'
+  | 'SWORDS_FREEZE'
   | 'REVIVE_MONSTER'
   | 'FUSION_SUMMON'
   | 'RITUAL_SUMMON'
@@ -77,11 +94,15 @@ export interface CardDefinition {
   name: string;
   category: CardCategory;
   rarity: CardRarity;
-  eraTag: CardEraTag;
+  eraTag?: CardEraTag;
   isNormalMonster?: boolean;
   isTuner?: boolean;
   isAceMonster?: boolean;
   isEgyptianGod?: 'SLIFER' | 'OBELISK' | 'RA';
+  isFanCard?: boolean;
+  fanCreator?: string;
+  fanOriginNote?: string;
+  customArtUrl?: string;
   level?: number; // 1 to 12 for monsters / synchro / ritual / fusion
   rank?: number; // For Xyz monsters
   linkRating?: number; // For Link monsters
@@ -89,11 +110,15 @@ export interface CardDefinition {
   def?: number;
   attribute?: MonsterAttribute;
   archetype?: MonsterArchetype;
+  monsterType?: MonsterArchetype;
   spellSubType?: SpellSubType;
   trapSubType?: TrapSubType;
+  spellTrapSubType?: string;
   effectType: CardEffectType;
+  effectValue?: number;
   effectText: string;
-  loreText: string;
+  loreText?: string;
+  lore?: string;
   /** Local fallback image path if API art is unavailable */
   fallbackImage?: string;
   artSvgId?: string;
@@ -400,6 +425,7 @@ export interface BoosterPackDef {
     SR: number;
     UR: number;
     SHR: number;
+    FAN: number;
   };
   description: string;
 }

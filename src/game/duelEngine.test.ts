@@ -679,6 +679,133 @@ test('Cinematic Combat Audio Choreography computes spatial stereo pan, Boss Clas
   assert.ok(directHit.subBassIntensity > shieldHit.subBassIntensity);
 });
 
+test('Expanded Catalog has 150+ cards and 10 playable Community FanCards with creator handles', async () => {
+  const { ALL_CARDS, BOOSTER_PACKS } = await import('./cardDatabase');
+
+  assert.ok(ALL_CARDS.length >= 150, `Expected >= 150 cards, got ${ALL_CARDS.length}`);
+  const fanCards = ALL_CARDS.filter((c) => c.isFanCard && c.rarity === 'FAN');
+  assert.equal(fanCards.length, 10, 'Expected exactly 10 playable FanCards');
+
+  for (const fc of fanCards) {
+    assert.ok(fc.fanCreator && fc.fanCreator.startsWith('@'), `Missing @creator handle on ${fc.id}`);
+    assert.ok((fc.effectText || fc.loreText || '').length >= 10, `Missing text on ${fc.id}`);
+    if (fc.category !== 'SPELL' && fc.category !== 'TRAP') {
+      assert.ok(typeof fc.atk === 'number' && fc.atk > 0, `Invalid ATK on FanCard monster ${fc.id}`);
+      assert.ok(typeof fc.def === 'number' && fc.def >= 0, `Invalid DEF on FanCard monster ${fc.id}`);
+    }
+  }
+
+  assert.equal(BOOSTER_PACKS.length, 4);
+  for (const pack of BOOSTER_PACKS) {
+    const sum =
+      pack.dropRates.N +
+      pack.dropRates.R +
+      pack.dropRates.SR +
+      pack.dropRates.UR +
+      pack.dropRates.SHR +
+      pack.dropRates.FAN;
+    assert.equal(sum, 100, `Drop rates for ${pack.id} must sum to 100, got ${sum}`);
+  }
+  assert.ok(
+    BOOSTER_PACKS[3].dropRates.FAN > BOOSTER_PACKS[0].dropRates.FAN,
+    'Divine/FanCard booster must have higher FanCard drop rate than Classic booster'
+  );
+});
+
+test('Global-pool booster pulls are ALWAYS strictly sorted ascending by rarity (N -> R -> SR -> UR -> SHR -> FAN)', async () => {
+  const { BOOSTER_PACKS } = await import('./cardDatabase');
+  const { openBoosterPack, RARITY_ORDER } = await import('./economy');
+
+  let profile = createInitialProfile();
+  profile.gems = 999999;
+
+  for (let i = 0; i < 20; i++) {
+    const pack = BOOSTER_PACKS[i % BOOSTER_PACKS.length];
+    const res = openBoosterPack(profile, pack.id);
+    assert.ok(res, `Failed to open pack ${pack.id}`);
+    profile = res.profile;
+    assert.equal(res.cards.length, pack.cardsPerPack);
+
+    for (let j = 1; j < res.cards.length; j++) {
+      const prevRank = RARITY_ORDER[res.cards[j - 1].card.rarity];
+      const currRank = RARITY_ORDER[res.cards[j].card.rarity];
+      assert.ok(
+        prevRank <= currRank,
+        `Pack pull order violated in ${pack.id}: ${res.cards[j - 1].card.rarity} before ${res.cards[j].card.rarity}`
+      );
+    }
+  }
+});
+
+test('7-State 3D Hologram Animation Pose Calculator produces finite, distinct poses across all states & entrances', async () => {
+  const { computeHoloAnimPose, getHoloSculptBlueprint, resolveSummonEntranceKind } = await import(
+    './holoSculptures3D'
+  );
+  const { getCard } = await import('./cardDatabase');
+
+  const bewdBp = getHoloSculptBlueprint(getCard('dragon_blanc_yeux_bleus'));
+  const dmBp = getHoloSculptBlueprint(getCard('magicien_sombre'));
+  const cyberBp = getHoloSculptBlueprint(getCard('fan_cyber_valkyrie'));
+
+  assert.equal(resolveSummonEntranceKind(bewdBp.morphology), 'sky_descent');
+  assert.equal(resolveSummonEntranceKind(dmBp.morphology), 'runic_portal');
+  assert.equal(resolveSummonEntranceKind(cyberBp.morphology), 'cyber_materialize');
+
+  const skyStart = computeHoloAnimPose(
+    { elapsed: 0.2, zoneIndex: 2, state: 'ENTERING', stateProgress: 0.1 },
+    bewdBp
+  );
+  const portalStart = computeHoloAnimPose(
+    { elapsed: 0.2, zoneIndex: 2, state: 'ENTERING', stateProgress: 0.1 },
+    dmBp
+  );
+  assert.ok(skyStart.entranceY > 2.0, 'Sky descent must start elevated');
+  assert.ok(portalStart.entranceY < -0.5, 'Runic portal must rise from below');
+
+  const idle = computeHoloAnimPose(
+    { elapsed: 1.5, zoneIndex: 2, state: 'IDLE', targetYawOffset: 0.25 },
+    bewdBp
+  );
+  const taunt = computeHoloAnimPose(
+    { elapsed: 1.5, zoneIndex: 2, state: 'READY_TAUNT', isReadyToAttack: true },
+    bewdBp
+  );
+  const hovered = computeHoloAnimPose(
+    { elapsed: 1.5, zoneIndex: 2, state: 'HOVER_OR_INSPECT', isHoveredOrInspected: true },
+    bewdBp
+  );
+  assert.ok(taunt.chargeGlow > idle.chargeGlow, 'READY_TAUNT must increase charge glow');
+  assert.ok(hovered.rimIntensity > idle.rimIntensity, 'HOVER_OR_INSPECT must boost Fresnel rim');
+
+  const atkCharge = computeHoloAnimPose(
+    { elapsed: 2.0, zoneIndex: 2, state: 'ATTACK_CHOREOGRAPHY', stateProgress: 0.15 },
+    bewdBp
+  );
+  const atkStrike = computeHoloAnimPose(
+    { elapsed: 2.2, zoneIndex: 2, state: 'ATTACK_CHOREOGRAPHY', stateProgress: 0.65 },
+    bewdBp
+  );
+  assert.ok(atkCharge.torsoLeanX < 0, 'Attack charge coils backward');
+  assert.ok(atkStrike.torsoLeanX > 0.2, 'Attack discharge lunges forward');
+  assert.ok(atkStrike.jawOpen >= 0.5, 'Attack discharge roars wide open');
+
+  const guardImpact = computeHoloAnimPose(
+    { elapsed: 2.5, zoneIndex: 1, state: 'GUARD_IMPACT', stateProgress: 0.2, isDefense: true },
+    bewdBp
+  );
+  assert.equal(guardImpact.shieldVisible, true);
+  assert.ok(guardImpact.shieldVibrate > 0.4, 'GUARD_IMPACT must vibrate 3D shield');
+
+  const koMid = computeHoloAnimPose(
+    { elapsed: 3.0, zoneIndex: 1, state: 'KO_FALL', stateProgress: 0.75 },
+    bewdBp
+  );
+  assert.ok(koMid.koTiltX < -0.3, 'KO_FALL must tilt creature backward');
+  assert.ok(koMid.koSinkY < -0.2, 'KO_FALL must sink creature downward');
+  assert.ok(koMid.glitchSpike > 0.5, 'KO_FALL must spike hologram glitch');
+  assert.ok(Number.isFinite(koMid.eyeEmissive) && koMid.eyeEmissive < idle.eyeEmissive);
+});
+
 
 
 

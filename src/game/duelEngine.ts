@@ -107,6 +107,10 @@ export function getFieldBonus(
     ) {
       atk += 400;
       def += 400;
+    } else if (fieldDef.effectType === 'FIELD_BUFF') {
+      const val = fieldDef.effectValue ?? 400;
+      atk += val;
+      def += val;
     }
   }
 
@@ -585,6 +589,71 @@ function applyOnSummonEffect(
       state,
       `FLEUR INCANDESCENTE (${card.name}) : détruit ${count} monstre(s) adverse(s) !`,
       'rose'
+    );
+  } else if (card.effectType === 'DESTROY_ONE_OPP_MONSTER') {
+    const targetIdx = opp.monsters.findIndex((m) => m !== null);
+    if (targetIdx !== -1 && opp.monsters[targetIdx]) {
+      const victim = opp.monsters[targetIdx]!;
+      opp.graveyard.push({ instanceId: victim.instanceId, cardId: victim.cardId });
+      opp.monsters[targetIdx] = null;
+      state.logs = addLog(
+        state,
+        `Effet de ${card.name} : détruit ${getCard(victim.cardId).name} sur le terrain adverse !`,
+        'rose'
+      );
+    }
+  } else if (card.effectType === 'BURN_DAMAGE') {
+    const dmg = card.effectValue ?? 800;
+    opp.lp = Math.max(0, opp.lp - dmg);
+    state.logs = addLog(
+      state,
+      `Effet de ${card.name} : inflige ${dmg} dégâts directs à ${opp.name} !`,
+      'rose'
+    );
+  } else if (card.effectType === 'HEAL_LP') {
+    const heal = card.effectValue ?? 800;
+    p.lp += heal;
+    state.logs = addLog(
+      state,
+      `Effet de ${card.name} : ${p.name} récupère +${heal} LP !`,
+      'emerald'
+    );
+  } else if (card.effectType === 'DRAW_CARDS') {
+    const count = Math.max(1, card.effectValue ?? 1);
+    const drawn = drawCards(state, who, count);
+    drawn.logs = addLog(
+      drawn,
+      `Effet de ${card.name} : ${drawn.players[who].name} pioche ${count} carte(s) !`,
+      'cyan'
+    );
+    return drawn;
+  } else if (card.effectType === 'BUFF_ALL_OWN') {
+    const bonus = card.effectValue ?? 500;
+    for (const m of p.monsters) {
+      if (m) {
+        m.atkBonus += bonus;
+        m.defBonus += bonus;
+      }
+    }
+    state.logs = addLog(
+      state,
+      `Effet de ${card.name} : tous vos monstres gagnent +${bonus} ATK/DEF !`,
+      'gold'
+    );
+  } else if (card.effectType === 'DESTROY_BACKROW') {
+    let wiped = 0;
+    for (let i = 0; i < 5; i++) {
+      const st = opp.spellTraps[i];
+      if (st) {
+        opp.graveyard.push({ instanceId: st.instanceId, cardId: st.cardId });
+        opp.spellTraps[i] = null;
+        wiped += 1;
+      }
+    }
+    state.logs = addLog(
+      state,
+      `Effet de ${card.name} : balaie ${wiped} Magie/Piège adverse(s) !`,
+      'cyan'
     );
   }
 
@@ -1644,6 +1713,141 @@ export function playSpellOrTrap(
       label: `TYPHON : détruit 1 Magie/Piège adverse !`,
     });
     next.logs = addLog(next, `${p.name} active ${card.name} et détruit une Magie/Piège adverse !`, 'emerald');
+    pushReplay(next, who, 'SPELL', card.name);
+    return next;
+  }
+
+  // Expansion Spells: SWORDS_FREEZE, DRAW_CARDS, BURN_DAMAGE, HEAL_LP, BUFF_ALL_OWN, DESTROY_ONE_OPP_MONSTER, DESTROY_BACKROW
+  if (card.effectType === 'SWORDS_FREEZE') {
+    p.hand.splice(handIdx, 1);
+    p.graveyard.push(inst);
+    opp.swordsTurnsRemaining = 2;
+    next.lastHoloEvent = makeHoloEvent({
+      type: 'SPELL',
+      owner: who,
+      cardId: inst.cardId,
+      label: `${card.name} : bloque les attaques adverses !`,
+    });
+    next.logs = addLog(next, `${p.name} active ${card.name} : les attaques adverses sont gelées !`, 'emerald');
+    pushReplay(next, who, 'SPELL', card.name);
+    return next;
+  }
+
+  if (card.effectType === 'DRAW_CARDS') {
+    const count = Math.max(1, card.effectValue ?? 2);
+    p.hand.splice(handIdx, 1);
+    p.graveyard.push(inst);
+    next = drawCards(next, who, count);
+    if (!next.winner) {
+      next.lastHoloEvent = makeHoloEvent({
+        type: 'SPELL',
+        owner: who,
+        cardId: inst.cardId,
+        label: `MAGIE : ${card.name} (+${count} carte(s)) !`,
+      });
+    }
+    next.logs = addLog(next, `${p.name} active ${card.name} et pioche ${count} carte(s) !`, 'emerald');
+    pushReplay(next, who, 'SPELL', `${card.name} (+${count})`);
+    return checkWinner(next);
+  }
+
+  if (card.effectType === 'BURN_DAMAGE') {
+    const dmg = card.effectValue ?? 800;
+    p.hand.splice(handIdx, 1);
+    p.graveyard.push(inst);
+    opp.lp = Math.max(0, opp.lp - dmg);
+    next.lastHoloEvent = makeHoloEvent({
+      type: 'SPELL',
+      owner: who,
+      cardId: inst.cardId,
+      label: `${card.name} : -${dmg} LP adverses !`,
+    });
+    next.logs = addLog(next, `${p.name} active ${card.name} : ${opp.name} perd ${dmg} LP !`, 'rose');
+    pushReplay(next, who, 'SPELL', `${card.name} (-${dmg} LP)`);
+    return checkWinner(next);
+  }
+
+  if (card.effectType === 'HEAL_LP') {
+    const heal = card.effectValue ?? 1000;
+    p.hand.splice(handIdx, 1);
+    p.graveyard.push(inst);
+    p.lp += heal;
+    next.lastHoloEvent = makeHoloEvent({
+      type: 'SPELL',
+      owner: who,
+      cardId: inst.cardId,
+      label: `${card.name} : +${heal} LP !`,
+    });
+    next.logs = addLog(next, `${p.name} active ${card.name} et récupère +${heal} LP !`, 'emerald');
+    pushReplay(next, who, 'SPELL', `${card.name} (+${heal} LP)`);
+    return next;
+  }
+
+  if (card.effectType === 'BUFF_ALL_OWN') {
+    const bonus = card.effectValue ?? 500;
+    p.hand.splice(handIdx, 1);
+    p.graveyard.push(inst);
+    for (const m of p.monsters) {
+      if (m) {
+        m.atkBonus += bonus;
+        m.defBonus += bonus;
+      }
+    }
+    next.lastHoloEvent = makeHoloEvent({
+      type: 'SPELL',
+      owner: who,
+      cardId: inst.cardId,
+      label: `${card.name} : +${bonus} ATK/DEF à tous vos monstres !`,
+    });
+    next.logs = addLog(next, `${p.name} active ${card.name} (+${bonus} ATK/DEF) !`, 'gold');
+    pushReplay(next, who, 'SPELL', card.name);
+    return next;
+  }
+
+  if (card.effectType === 'DESTROY_ONE_OPP_MONSTER') {
+    const targetIdx = opp.monsters.findIndex((m) => m !== null);
+    if (targetIdx === -1) return state;
+    p.hand.splice(handIdx, 1);
+    p.graveyard.push(inst);
+    const victim = opp.monsters[targetIdx]!;
+    opp.graveyard.push({ instanceId: victim.instanceId, cardId: victim.cardId });
+    opp.monsters[targetIdx] = null;
+    next.lastHoloEvent = makeHoloEvent({
+      type: 'SPELL',
+      owner: who,
+      cardId: inst.cardId,
+      label: `${card.name} : détruit ${getCard(victim.cardId).name} !`,
+    });
+    next.logs = addLog(next, `${p.name} active ${card.name} et détruit ${getCard(victim.cardId).name} !`, 'emerald');
+    pushReplay(next, who, 'SPELL', card.name);
+    return next;
+  }
+
+  if (card.effectType === 'DESTROY_BACKROW') {
+    let wiped = 0;
+    for (let i = 0; i < 5; i++) {
+      const st = opp.spellTraps[i];
+      if (st) {
+        opp.graveyard.push({ instanceId: st.instanceId, cardId: st.cardId });
+        opp.spellTraps[i] = null;
+        wiped += 1;
+      }
+    }
+    if (opp.fieldSpell) {
+      opp.graveyard.push(opp.fieldSpell);
+      opp.fieldSpell = null;
+      wiped += 1;
+    }
+    if (wiped === 0) return state;
+    p.hand.splice(handIdx, 1);
+    p.graveyard.push(inst);
+    next.lastHoloEvent = makeHoloEvent({
+      type: 'SPELL',
+      owner: who,
+      cardId: inst.cardId,
+      label: `${card.name} : ${wiped} Magie/Piège détruite(s) !`,
+    });
+    next.logs = addLog(next, `${p.name} active ${card.name} et balaie ${wiped} carte(s) Magie/Piège !`, 'emerald');
     pushReplay(next, who, 'SPELL', card.name);
     return next;
   }

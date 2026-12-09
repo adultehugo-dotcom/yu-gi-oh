@@ -52,6 +52,7 @@ export function CollectionDeckView({
   const [levelFilter, setLevelFilter] = useState<string>('ALL');
   const [eraFilter, setEraFilter] = useState<string>('ALL');
   const [rarityFilter, setRarityFilter] = useState<string>('ALL');
+  const [fanOnly, setFanOnly] = useState(false);
   const [ownedOnly, setOwnedOnly] = useState(false);
 
   const [selectedCard, setSelectedCard] = useState<CardDefinition>(getCard('dragon_blanc_yeux_bleus'));
@@ -62,6 +63,8 @@ export function CollectionDeckView({
   const [importCode, setImportCode] = useState('');
   const [codeMessage, setCodeMessage] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  const fanCardCount = useMemo(() => ALL_CARDS.filter((c) => c.isFanCard).length, []);
 
   const mainDeckCounts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -79,6 +82,7 @@ export function CollectionDeckView({
     const q = search.trim().toLowerCase();
     return ALL_CARDS.filter((c) => {
       if (ownedOnly && (profile.collection[c.id] ?? 0) === 0) return false;
+      if (fanOnly && !c.isFanCard) return false;
       if (categoryFilter !== 'ALL' && c.category !== categoryFilter) return false;
       if (attrFilter !== 'ALL' && c.attribute !== attrFilter) return false;
       if (levelFilter !== 'ALL') {
@@ -94,13 +98,14 @@ export function CollectionDeckView({
         q &&
         !c.name.toLowerCase().includes(q) &&
         !c.effectText.toLowerCase().includes(q) &&
-        !(c.archetype ?? '').toLowerCase().includes(q)
+        !(c.archetype ?? '').toLowerCase().includes(q) &&
+        !(c.fanCreator ?? '').toLowerCase().includes(q)
       ) {
         return false;
       }
       return true;
     }).sort((a, b) => (b.atk ?? 0) - (a.atk ?? 0));
-  }, [search, categoryFilter, attrFilter, levelFilter, eraFilter, rarityFilter, ownedOnly, profile.collection]);
+  }, [search, categoryFilter, attrFilter, levelFilter, eraFilter, rarityFilter, fanOnly, ownedOnly, profile.collection]);
 
   // Deck Analytics: Level Curve & Type Ratio
   const deckStats = useMemo(() => {
@@ -373,12 +378,14 @@ export function CollectionDeckView({
               onChange={(e) => setEraFilter(e.target.value)}
               className="px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-xs font-display text-slate-100"
             >
-              <option value="ALL">Tous Duellistes</option>
-              {(['Yugi', 'Kaiba', 'Joey', 'Exodia', 'Dieux', 'Extra'] as CardEraTag[]).map((era) => (
-                <option key={era} value={era}>
-                  {era}
-                </option>
-              ))}
+              <option value="ALL">Tous Duellistes / Ères</option>
+              {(['Yugi', 'Kaiba', 'Joey', 'Exodia', 'Dieux', 'Extra', 'Classique', 'FanCard'] as CardEraTag[]).map(
+                (era) => (
+                  <option key={era} value={era}>
+                    {era}
+                  </option>
+                )
+              )}
             </select>
 
             <select
@@ -417,12 +424,29 @@ export function CollectionDeckView({
               className="px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-slate-700 text-xs font-display text-slate-100"
             >
               <option value="ALL">Toutes Raretés</option>
-              {(['N', 'R', 'SR', 'UR', 'SHR'] as CardRarity[]).map((r) => (
+              {(['N', 'R', 'SR', 'UR', 'SHR', 'FAN'] as CardRarity[]).map((r) => (
                 <option key={r} value={r}>
-                  {r}
+                  {r === 'FAN' ? 'FAN (FanCard)' : r}
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              data-testid="filter-fancard-btn"
+              onClick={() => {
+                soundEngine.playMechanicalClick(1.1);
+                setFanOnly((prev) => !prev);
+              }}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-display font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                fanOnly
+                  ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 shadow-[0_0_14px_rgba(16,185,129,0.35)]'
+                  : 'bg-[#081917] border-emerald-500/45 text-emerald-300 hover:border-emerald-300'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              FanCards ({fanCardCount})
+            </button>
 
             <label className="flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer ml-1">
               <input
@@ -433,6 +457,10 @@ export function CollectionDeckView({
               />
               Possédées
             </label>
+
+            <span className="ml-auto text-[11px] font-mono-num text-slate-400">
+              {filteredCards.length} / {ALL_CARDS.length} cartes
+            </span>
           </div>
 
           {/* Animated Cards Catalog Grid */}

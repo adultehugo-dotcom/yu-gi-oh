@@ -46,6 +46,7 @@ const RARITY_HEX: Record<CardRarity, { primary: number; secondary: number }> = {
   SR: { primary: 0x22d3ee, secondary: 0x818cf8 },
   UR: { primary: 0xfacc15, secondary: 0xf97316 },
   SHR: { primary: 0xe879f9, secondary: 0x22d3ee },
+  FAN: { primary: 0x10b981, secondary: 0xfacc15 },
 };
 
 const _mat4 = new THREE.Matrix4();
@@ -377,15 +378,15 @@ export class PackOpening3DStage {
     }
   }
 
-  public triggerFakeOutFracture(targetRarity: 'UR' | 'SHR'): void {
+  public triggerFakeOutFracture(targetRarity: 'UR' | 'SHR' | 'FAN'): void {
     this.setRarityTheme(targetRarity);
-    this.burstIntensity = 1.25;
-    this.fovPunch = 11;
-    this.trauma = 0.85;
+    this.burstIntensity = targetRarity === 'FAN' ? 1.4 : 1.25;
+    this.fovPunch = targetRarity === 'FAN' ? 13 : 11;
+    this.trauma = 0.88;
     const col = RARITY_HEX[targetRarity].primary;
     this.spawnShockwave(0xffffff, 6.2, 0.52);
-    this.spawnShockwave(col, 7.6, 0.72);
-    this.spawnShardBurst(54, col, RARITY_HEX[targetRarity].secondary, 1.35);
+    this.spawnShockwave(col, 7.8, 0.74);
+    this.spawnShardBurst(targetRarity === 'FAN' ? 68 : 54, col, RARITY_HEX[targetRarity].secondary, 1.4);
     for (let i = 0; i < 6; i++) {
       this.spawnLightningBolt(i % 2 === 0 ? 0xffffff : col, 4.8);
     }
@@ -393,10 +394,11 @@ export class PackOpening3DStage {
 
   public triggerPackBreach(highestRarity: CardRarity): void {
     this.setRarityTheme(highestRarity);
-    this.burstIntensity = 1.4;
-    this.fovPunch = highestRarity === 'SHR' || highestRarity === 'UR' ? 14 : 8;
-    this.trauma = highestRarity === 'SHR' || highestRarity === 'UR' ? 0.92 : 0.55;
-    if (highestRarity === 'SHR' || highestRarity === 'UR') {
+    const isTopTier = highestRarity === 'FAN' || highestRarity === 'SHR' || highestRarity === 'UR';
+    this.burstIntensity = highestRarity === 'FAN' ? 1.55 : 1.4;
+    this.fovPunch = isTopTier ? 14 : 8;
+    this.trauma = isTopTier ? 0.92 : 0.55;
+    if (isTopTier) {
       this.slowMoTimer = 0.52;
     }
     const cols = RARITY_HEX[highestRarity];
@@ -412,7 +414,7 @@ export class PackOpening3DStage {
    * Triggers real-time 3D card reveal effects scaled dynamically to rarity:
    * - N / R: light crisp crystal glint & small ring
    * - SR: electric surge + shockwave + shard burst
-   * - UR / SHR: FOV spatial warp, camera shake, slow-motion time-dilation, twin shockwaves,
+   * - UR / SHR / FAN: FOV spatial warp, camera shake, slow-motion time-dilation, twin shockwaves,
    *   lightning storm, 70+ crystal shards, AND 3D Monster Hologram bursting out of the card!
    */
   public triggerCardReveal(
@@ -431,11 +433,12 @@ export class PackOpening3DStage {
     this.trauma = Math.max(this.trauma, opts.shakeStrength);
     this.fovPunch = opts.fovWarp;
     if (opts.slowMo) {
-      this.slowMoTimer = card.rarity === 'SHR' ? 0.78 : 0.55;
+      this.slowMoTimer = card.rarity === 'FAN' ? 0.86 : card.rarity === 'SHR' ? 0.78 : 0.55;
     }
 
     if (card.rarity === 'N') {
-      this.spawnShardBurst(10, cols.primary, cols.secondary, 0.65);
+      this.spawnShockwave(cols.primary, 2.4, 0.28);
+      this.spawnShardBurst(12, cols.primary, cols.secondary, 0.68);
       return;
     }
 
@@ -453,13 +456,14 @@ export class PackOpening3DStage {
       return;
     }
 
-    // UR / SHR: Full Real-Time 3D Spectacle!
-    this.burstIntensity = card.rarity === 'SHR' ? 1.5 : 1.2;
+    // UR / SHR / FAN: Full Real-Time 3D Spectacle!
+    const isApex = card.rarity === 'FAN' || card.rarity === 'SHR';
+    this.burstIntensity = card.rarity === 'FAN' ? 1.68 : card.rarity === 'SHR' ? 1.5 : 1.2;
     this.spawnShockwave(0xffffff, 6.8, 0.55);
-    this.spawnShockwave(cols.primary, 9.2, 0.88);
-    this.spawnShockwave(cols.secondary, 11.0, 1.05);
-    this.spawnShardBurst(card.rarity === 'SHR' ? 88 : 64, cols.primary, cols.secondary, 1.5);
-    const boltCount = card.rarity === 'SHR' ? 8 : 5;
+    this.spawnShockwave(cols.primary, 9.4, 0.88);
+    this.spawnShockwave(cols.secondary, 11.4, 1.08);
+    this.spawnShardBurst(card.rarity === 'FAN' ? 96 : isApex ? 88 : 64, cols.primary, cols.secondary, 1.55);
+    const boltCount = card.rarity === 'FAN' ? 9 : isApex ? 8 : 5;
     for (let i = 0; i < boltCount; i++) {
       this.spawnLightningBolt(i % 2 === 0 ? cols.primary : cols.secondary, 5.4);
     }

@@ -2318,12 +2318,16 @@ export function DuelArenaView({
                     onMouseEnter={() => {
                       if (slot) {
                         setHoveredTargetSlot(idx);
-                        if (!slot.faceDown && card) setHoveredCard(card);
+                        if (!slot.faceDown && card) {
+                          setHoveredCard(card);
+                          arenaSceneRef.current?.setHoveredMonsterZone({ owner: 'opponent', zoneIndex: idx });
+                        }
                       }
                     }}
                     onMouseLeave={() => {
                       if (hoveredTargetSlot === idx) setHoveredTargetSlot(null);
                       setHoveredCard(null);
+                      arenaSceneRef.current?.setHoveredMonsterZone(null);
                     }}
                     className={`relative ${
                       isMobile
@@ -2480,9 +2484,17 @@ export function DuelArenaView({
                         }
                       }}
                       onMouseEnter={() => {
-                        if (slot && card) setHoveredCard(card);
+                        if (slot && card) {
+                          setHoveredCard(card);
+                          if (!slot.faceDown) {
+                            arenaSceneRef.current?.setHoveredMonsterZone({ owner: 'player', zoneIndex: idx });
+                          }
+                        }
                       }}
-                      onMouseLeave={() => setHoveredCard(null)}
+                      onMouseLeave={() => {
+                        setHoveredCard(null);
+                        arenaSceneRef.current?.setHoveredMonsterZone(null);
+                      }}
                       className={`relative ${
                         isMobile
                           ? 'w-[58px] h-[74px]'

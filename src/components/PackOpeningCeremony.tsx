@@ -35,6 +35,17 @@ interface RarityTheme {
 }
 
 function getRarityTheme(rarity: CardRarity): RarityTheme {
+  if (rarity === 'FAN') {
+    return {
+      label: 'FANCARD PRISMATIQUE !',
+      sublabel: 'CRÉATION COMMUNAUTAIRE ULTRA-RARE',
+      primary: '#10b981',
+      secondary: '#facc15',
+      glow: '0 0 46px rgba(16,185,129,0.92), 0 0 84px rgba(250,204,21,0.68)',
+      ringClass: 'border-emerald-300',
+      textClass: 'text-emerald-300',
+    };
+  }
   if (rarity === 'SHR') {
     return {
       label: 'SECRET HOLO RARE !',
@@ -130,13 +141,15 @@ export function PackOpeningCeremony({
   chargingPhaseRef.current = chargingPhase;
   const autoUnzippingRef = useRef(false);
 
-  const highestRarity: CardRarity = cards.some((c) => c.card.rarity === 'SHR')
-    ? 'SHR'
-    : cards.some((c) => c.card.rarity === 'UR')
-      ? 'UR'
-      : cards.some((c) => c.card.rarity === 'SR')
-        ? 'SR'
-        : 'R';
+  const highestRarity: CardRarity = cards.some((c) => c.card.rarity === 'FAN')
+    ? 'FAN'
+    : cards.some((c) => c.card.rarity === 'SHR')
+      ? 'SHR'
+      : cards.some((c) => c.card.rarity === 'UR')
+        ? 'UR'
+        : cards.some((c) => c.card.rarity === 'SR')
+          ? 'SR'
+          : 'R';
   const highestTheme = useMemo(() => getRarityTheme(highestRarity), [highestRarity]);
 
   const cardPlans = useMemo(
@@ -313,7 +326,12 @@ export function PackOpeningCeremony({
       spawn3DHologram: plan.spawns3DHologram,
     });
 
-    if (item.card.rarity === 'UR' || item.card.rarity === 'SHR' || item.card.isEgyptianGod) {
+    if (
+      item.card.rarity === 'UR' ||
+      item.card.rarity === 'SHR' ||
+      item.card.rarity === 'FAN' ||
+      item.card.isEgyptianGod
+    ) {
       setShakeCount((s) => s + 1);
     }
 
@@ -325,7 +343,7 @@ export function PackOpeningCeremony({
     });
   };
 
-  // Flip active card: fast & crisp on N/R/SR; tension riser + Evolutive Fake-Out Upgrade on UR/SHR!
+  // Flip active card: fast & crisp on N/R/SR; tension riser + Evolutive Fake-Out Upgrade on UR/SHR/FAN!
   const flipCurrentSpotlightCard = () => {
     if (stageRef.current !== 'ONE_BY_ONE' || currentCardFlipped) return;
     const idx = activeCardIdx;
@@ -345,9 +363,10 @@ export function PackOpeningCeremony({
       return;
     }
 
-    // Grand Spectacle UR / SHR Reveal with Progressive Tension Riser + Optional Surprise Fake-Out!
+    // Grand Spectacle UR / SHR / FAN Reveal with Progressive Tension Riser + Optional Surprise Fake-Out!
     setChargingPhase('RISING');
-    const riserTarget = item.card.rarity === 'SHR' ? 'SHR' : 'UR';
+    const riserTarget: 'UR' | 'SHR' | 'FAN' =
+      item.card.rarity === 'FAN' ? 'FAN' : item.card.rarity === 'SHR' ? 'SHR' : 'UR';
     soundEngine.playPackTensionRiser(riserTarget, plan.isFakeOutUpgrade);
     stage3dRef.current?.triggerTensionCharge(plan.initialAuraRarity);
 
@@ -791,7 +810,11 @@ export function PackOpeningCeremony({
                           card={currentItem.card}
                           faceDown={false}
                           size="lg"
-                          selected={currentItem.card.rarity === 'UR' || currentItem.card.rarity === 'SHR'}
+                          selected={
+                            currentItem.card.rarity === 'UR' ||
+                            currentItem.card.rarity === 'SHR' ||
+                            currentItem.card.rarity === 'FAN'
+                          }
                           ariaLabel={`${currentItem.card.name} — cliquez pour passer à la carte suivante`}
                           onClick={advanceToNextCard}
                         />
@@ -799,7 +822,7 @@ export function PackOpeningCeremony({
                     </motion.div>
                   </motion.div>
 
-                  {/* Card Status Pill */}
+                  {/* Card Status Bar */}
                   <div className="h-7 flex items-center justify-center">
                     {currentCardFlipped ? (
                       <motion.div
@@ -809,6 +832,11 @@ export function PackOpeningCeremony({
                       >
                         <span className={currentTheme.textClass}>{currentItem.card.rarity}</span>
                         <span className="text-white">{currentItem.card.name}</span>
+                        {currentItem.card.isFanCard && currentItem.card.fanCreator && (
+                          <span className="text-emerald-300 text-[10px] font-bold">
+                            Par {currentItem.card.fanCreator}
+                          </span>
+                        )}
                         {currentPlan.spawns3DHologram && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-200 text-[10px]">
                             HOLOGRAMME 3D
@@ -886,7 +914,8 @@ export function PackOpeningCeremony({
                   const isHighRarity =
                     res.card.rarity === 'SR' ||
                     res.card.rarity === 'UR' ||
-                    res.card.rarity === 'SHR';
+                    res.card.rarity === 'SHR' ||
+                    res.card.rarity === 'FAN';
 
                   return (
                     <motion.div
@@ -907,7 +936,11 @@ export function PackOpeningCeremony({
                         card={res.card}
                         faceDown={false}
                         size="md"
-                        selected={res.card.rarity === 'UR' || res.card.rarity === 'SHR'}
+                        selected={
+                          res.card.rarity === 'UR' ||
+                          res.card.rarity === 'SHR' ||
+                          res.card.rarity === 'FAN'
+                        }
                         ariaLabel={`Inspecter ${res.card.name}`}
                         onMouseEnter={() => setHoveredCard(res.card)}
                         onMouseLeave={() => setHoveredCard(null)}
@@ -917,7 +950,14 @@ export function PackOpeningCeremony({
                         }}
                       />
                       <div className="flex items-center gap-1.5 font-display text-xs font-black">
-                        <span className={theme.textClass}>{res.card.rarity}</span>
+                        <span className={theme.textClass} data-testid={`summary-rarity-${idx}`}>
+                          {res.card.rarity}
+                        </span>
+                        {res.card.isFanCard && res.card.fanCreator && (
+                          <span className="text-[9.5px] text-emerald-300 font-bold">
+                            {res.card.fanCreator}
+                          </span>
+                        )}
                         {res.isNew ? (
                           <span className="text-[10px] text-cyan-300">NOUVELLE</span>
                         ) : res.convertedToDust > 0 ? (
