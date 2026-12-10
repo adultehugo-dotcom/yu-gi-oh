@@ -1,4 +1,5 @@
-import { Eye, Sparkles, X } from 'lucide-react';
+import { Box, Eye, Sparkles, X } from 'lucide-react';
+import { getHoloSculptBlueprint } from '../game/holoSculptures3D';
 import { CardDefinition } from '../game/types';
 import { CardVisual } from './CardVisual';
 
@@ -22,11 +23,15 @@ export function CardHoverPreview({
   if (!card) return null;
 
   const sideClass = side === 'right' ? 'right-4' : 'left-4';
+  const holoBlueprint =
+    card.category !== 'SPELL' && card.category !== 'TRAP'
+      ? getHoloSculptBlueprint(card)
+      : null;
 
   return (
     <aside
       data-testid="hover-card-preview"
-      className={`fixed ${sideClass} top-20 z-30 w-[262px] kaiba-panel rounded-xl p-3 flex flex-col items-center gap-2 shadow-[0_18px_48px_rgba(0,0,0,0.75)] transition-opacity duration-150 ${
+      className={`fixed ${sideClass} top-20 z-30 w-[266px] kaiba-panel rounded-xl p-3 flex flex-col items-center gap-2 shadow-[0_18px_48px_rgba(0,0,0,0.75)] transition-opacity duration-150 ${
         isPinned ? 'pointer-events-auto' : 'pointer-events-none'
       }`}
     >
@@ -92,6 +97,27 @@ export function CardHoverPreview({
             « {card.loreText} »
           </p>
         ) : null}
+
+        {/* Solid-Vision 3D Hologram Profile (Element 4) */}
+        {holoBlueprint && (
+          <div
+            data-testid="hover-holo-3d-profile"
+            className="mt-2 pt-2 border-t border-cyan-500/30 flex flex-col gap-0.5"
+          >
+            <div className="flex items-center gap-1 text-[9.5px] font-display font-black text-cyan-300 uppercase tracking-wider">
+              <Box className="w-3 h-3 text-amber-300 shrink-0" />
+              <span>Hologramme 3D : {holoBlueprint.sculptTitle}</span>
+            </div>
+            <div className="text-[9.5px] text-amber-200/90">
+              Attaque 3D : <strong className="text-amber-300">{holoBlueprint.attackSignature}</strong>
+            </div>
+            {card.isEgyptianGod && (
+              <div className="text-[9px] font-mono-num text-emerald-300 font-bold">
+                ☀ Invocable avec 2 Sacrifices ou Appel Divin (Tour 4+)
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </aside>
   );

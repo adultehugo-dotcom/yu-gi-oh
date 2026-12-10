@@ -48,8 +48,16 @@ import {
   summonMonster,
   toggleMonsterPosition,
 } from '../game/duelEngine';
+import {
+  computeMobPsychoCounterTickParams,
+  EPIC_COMBAT_MUSIC_TRACKS,
+  resolveBackgroundMusicMood,
+  type EpicCombatTrackId,
+} from '../game/combatAudioLogic';
+import { ALL_UNIVERSE_ARENAS, ARENA_UNIVERSE_LABELS } from '../game/economy';
 import { soundEngine } from '../game/soundEngine';
 import {
+  ArenaSkinId,
   CardDefinition,
   CompanionId,
   DuelPhase,
@@ -250,6 +258,23 @@ export function DuelArenaView({
   const [floatingNumbers, setFloatingNumbers] = useState<
     Array<{ id: number; side: 'player' | 'opponent'; delta: number; label: string }>
   >([]);
+  const [lpLossPopup, setLpLossPopup] = useState<{
+    key: number;
+    side: 'player' | 'opponent';
+    duelistName: string;
+    fromLp: number;
+    toLp: number;
+    delta: number;
+    displayLp: number;
+    progress01: number;
+    isCritical: boolean;
+    isLethal: boolean;
+  } | null>(null);
+  const lpLossRafRef = useRef<number | null>(null);
+  const lpLossDismissTimerRef = useRef<number | null>(null);
+  const [epicTrackId, setEpicTrackId] = useState<EpicCombatTrackId>(() =>
+    soundEngine.getEpicCombatTrack()
+  );
   const [impactFlash, setImpactFlash] = useState<{
     key: number;
     tone: 'gold' | 'crimson' | 'cyan';
@@ -350,29 +375,46 @@ export function DuelArenaView({
   }, [settings.sfxEnabled, settings.musicEnabled]);
 
   useEffect(() => {
-    soundEngine.startDuelMusic('calm');
+    soundEngine.startDuelMusic('player_turn');
     return () => {
       soundEngine.setCriticalLowLpState(false);
-      soundEngine.stopDuelMusic();
+      soundEngine.startMenuMusic();
     };
   }, []);
 
   useEffect(() => {
     if (duel.winner) {
       soundEngine.setCriticalLowLpState(false);
-      soundEngine.stopDuelMusic();
+      soundEngine.startMenuMusic();
       return;
     }
     const minLp = Math.min(duel.players.player.lp, duel.players.opponent.lp);
     soundEngine.setCriticalLowLpState(minLp > 0 && minLp < 1500);
-    if (minLp <= 2000) {
-      soundEngine.setMusicIntensity('clutch');
-    } else if (duel.phase === 'BP') {
-      soundEngine.setMusicIntensity('battle');
-    } else {
-      soundEngine.setMusicIntensity('calm');
-    }
-  }, [duel.phase, duel.players.player.lp, duel.players.opponent.lp, duel.winner]);
+
+    const fieldMonsterCards = [
+      ...duel.players.player.monsters,
+      ...duel.players.opponent.monsters,
+    ].map((slot) => (slot ? getCard(slot.cardId) : undefined));
+
+    const mood = resolveBackgroundMusicMood({
+      inDuel: true,
+      duelWinner: duel.winner,
+      activePlayer: duel.activePlayer,
+      phase: duel.phase,
+      playerLp: duel.players.player.lp,
+      opponentLp: duel.players.opponent.lp,
+      fieldMonsterCards,
+    });
+    soundEngine.setMusicMood(mood);
+  }, [
+    duel.activePlayer,
+    duel.phase,
+    duel.players.player.lp,
+    duel.players.opponent.lp,
+    duel.players.player.monsters,
+    duel.players.opponent.monsters,
+    duel.winner,
+  ]);
 
   // Master Duel Full-Screen Turn Pop-Up Banner (~1.2s visible)
   useEffect(() => {
@@ -464,10 +506,12 @@ export function DuelArenaView({
     return () => window.clearTimeout(t);
   }, [phaseBanner?.key]);
 
-  // Floating LP Damage / Heal Numbers + Classic Yu-Gi-Oh! LP Decompression & Critical < 2000 LP Beep
+  // Floating LP Damage / Heal Numbers + Centered Animated LP Loss Pop-Up (1.85s–2.65s) with Descending Audio Beep
   useEffect(() => {
-    const pDelta = duel.players.player.lp - prevLpRef.current.player;
-    const oDelta = duel.players.opponent.lp - prevLpRef.current.opponent;
+    const prevPlayerLp = prevLpRef.current.player;
+    const prevOppLp = prevLpRef.current.opponent;
+    const pDelta = duel.players.player.lp - prevPlayerLp;
+    const oDelta = duel.players.opponent.lp - prevOppLp;
     prevLpRef.current = {
       player: duel.players.player.lp,
       opponent: duel.players.opponent.lp,
@@ -493,12 +537,85 @@ export function DuelArenaView({
     if (nextItems.length === 0) return;
 
     if (pDelta < 0 || oDelta < 0) {
-      const isCrit =
-        (pDelta < 0 && duel.players.player.lp > 0 && duel.players.player.lp <= 2000) ||
-        (oDelta < 0 && duel.players.opponent.lp > 0 && duel.players.opponent.lp <= 2000);
-      // Wait cleanly after holographic glass shatter when triggered by full combat choreography
-      const delayOffset = soundEngine.wasRecentCombatChoreography() ? 320 : 0;
+      const lossSide: 'player' | 'opponent' = pDelta < 0 ? 'player' : 'opponent';
+      const fromLp = lossSide === 'player' ? prevPlayerLp : prevOppLp;
+      const toLp = lossSide === 'player' ? duel.players.player.lp : duel.players.opponent.lp;
+      const lossDelta = toLp - fromLp;
+      const lossAmount = Math.abs(lossDelta);
+      const isCrit = toLp > 0 && toLp <= 2000;
+      const isLethal = toLp <= 0;
+      const duelistName =
+        lossSide === 'player' ? duel.players.player.name : duel.players.opponent.name;
+
+      const delayOffset = soundEngine.wasRecentCombatChoreography() ? 240 : 0;
       soundEngine.playLpDecompress(isCrit, delayOffset);
+
+      if (lpLossRafRef.current !== null) {
+        window.cancelAnimationFrame(lpLossRafRef.current);
+        lpLossRafRef.current = null;
+      }
+      if (lpLossDismissTimerRef.current !== null) {
+        window.clearTimeout(lpLossDismissTimerRef.current);
+        lpLossDismissTimerRef.current = null;
+      }
+
+      const durationMs = Math.min(2650, Math.max(1850, 1650 + Math.sqrt(lossAmount) * 18));
+      const popupKey = Date.now();
+      setLpLossPopup({
+        key: popupKey,
+        side: lossSide,
+        duelistName,
+        fromLp,
+        toLp,
+        delta: lossDelta,
+        displayLp: fromLp,
+        progress01: 0,
+        isCritical: isCrit,
+        isLethal,
+      });
+
+      const startAt = performance.now();
+      let lastTickLp = fromLp;
+      let lastTickTime = startAt;
+
+      const stepLpCountdown = (now: number) => {
+        const rawT = Math.min(1, Math.max(0, (now - startAt) / durationMs));
+        const eased = 1 - Math.pow(1 - rawT, 3);
+        const currentLp = Math.round(fromLp + (toLp - fromLp) * eased);
+        const tickParams = computeMobPsychoCounterTickParams(rawT, isCrit || currentLp <= 2000);
+
+        if (
+          Math.abs(lastTickLp - currentLp) >= 8 &&
+          now - lastTickTime >= tickParams.cadenceMs
+        ) {
+          lastTickLp = currentLp;
+          lastTickTime = now;
+          soundEngine.playLpTick(rawT, isCrit || currentLp <= 2000);
+        }
+
+        setLpLossPopup((prev) =>
+          prev && prev.key === popupKey
+            ? {
+                ...prev,
+                displayLp: currentLp,
+                progress01: rawT,
+                isCritical: isCrit || currentLp <= 2000,
+              }
+            : prev
+        );
+
+        if (rawT < 1) {
+          lpLossRafRef.current = window.requestAnimationFrame(stepLpCountdown);
+        } else {
+          lpLossRafRef.current = null;
+          soundEngine.playLpCountdownFinish(isLethal, isCrit);
+          lpLossDismissTimerRef.current = window.setTimeout(() => {
+            setLpLossPopup((prev) => (prev && prev.key === popupKey ? null : prev));
+          }, 520);
+        }
+      };
+
+      lpLossRafRef.current = window.requestAnimationFrame(stepLpCountdown);
     }
 
     setFloatingNumbers((prev) => [...prev, ...nextItems]);
@@ -507,7 +624,14 @@ export function DuelArenaView({
       setFloatingNumbers((prev) => prev.filter((item) => !ids.has(item.id)));
     }, 1150);
     return () => window.clearTimeout(timer);
-  }, [duel.players.player.lp, duel.players.opponent.lp]);
+  }, [duel.players.player.lp, duel.players.opponent.lp, duel.players.player.name, duel.players.opponent.name]);
+
+  useEffect(() => {
+    return () => {
+      if (lpLossRafRef.current !== null) window.cancelAnimationFrame(lpLossRafRef.current);
+      if (lpLossDismissTimerRef.current !== null) window.clearTimeout(lpLossDismissTimerRef.current);
+    };
+  }, []);
 
   // Trigger Battle Phase Tactical Laser Target Lock + Electric Arc on valid target hover/drag
   const activeLockTarget = dragAttack ? dragAttack.hoverTarget : hoveredTargetSlot;
@@ -1642,6 +1766,108 @@ export function DuelArenaView({
         </div>
       ))}
 
+      {/* 4d. Centered Animated Digital LP Loss Pop-Up (1.85s–2.65s smooth drain + Mob Psycho 100 psychic tension & telekinetic aura) */}
+      {lpLossPopup && (() => {
+        const psychoPct = Math.min(100, Math.round(lpLossPopup.progress01 * 100));
+        const tremorPx =
+          settings.reducedMotion || lpLossPopup.progress01 >= 1
+            ? 0
+            : Math.sin(lpLossPopup.progress01 * 55) * (1.2 + lpLossPopup.progress01 * 3.5);
+        return (
+          <div
+            key={`lploss_${lpLossPopup.key}`}
+            data-testid="lp-loss-popup"
+            className="fixed inset-x-0 top-[33%] z-50 pointer-events-none flex justify-center px-4"
+          >
+            <div
+              style={{
+                transform: tremorPx ? `translate3d(${tremorPx.toFixed(1)}px, ${(-tremorPx * 0.5).toFixed(1)}px, 0)` : undefined,
+              }}
+              className={`animate-lp-popup duel-disk-lp-chassis relative overflow-hidden px-6 sm:px-9 py-4 rounded-2xl border-2 text-center min-w-[295px] sm:min-w-[395px] ${
+                lpLossPopup.isLethal
+                  ? 'border-rose-500 shadow-[0_0_70px_rgba(244,63,94,0.9)]'
+                  : lpLossPopup.isCritical
+                    ? 'border-amber-400 shadow-[0_0_60px_rgba(245,158,11,0.8)]'
+                    : lpLossPopup.side === 'player'
+                      ? 'border-rose-400/90 shadow-[0_0_55px_rgba(244,63,94,0.7)]'
+                      : 'border-cyan-300/90 shadow-[0_0_55px_rgba(34,211,238,0.7)]'
+              }`}
+            >
+              {/* Telekinetic Neon Halo Backdrop */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-6 opacity-35 bg-[radial-gradient(circle_at_center,rgba(217,70,239,0.55)_0%,rgba(34,211,238,0.25)_45%,transparent_72%)]"
+              />
+              <div className="relative z-10 flex items-center justify-between gap-3 text-[11px] font-display font-bold uppercase tracking-widest mb-1">
+                <span
+                  className={
+                    lpLossPopup.side === 'player' ? 'text-rose-300' : 'text-cyan-300'
+                  }
+                >
+                  {lpLossPopup.side === 'player' ? 'IMPACT SUR VOS LP' : `IMPACT SUR ${lpLossPopup.duelistName}`}
+                </span>
+                <span
+                  data-testid="lp-loss-delta"
+                  className="px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/70 font-mono-num text-rose-200 font-black"
+                >
+                  {lpLossPopup.delta} LP
+                </span>
+              </div>
+
+              <div
+                data-testid="lp-loss-counter"
+                className={`relative z-10 font-mono-num text-4xl sm:text-6xl font-black tracking-tight my-1 ${
+                  lpLossPopup.isLethal
+                    ? 'text-rose-400 drop-shadow-[0_0_26px_rgba(244,63,94,0.98)]'
+                    : lpLossPopup.isCritical
+                      ? 'text-amber-300 drop-shadow-[0_0_22px_rgba(250,204,21,0.92)]'
+                      : 'text-white drop-shadow-[0_0_20px_rgba(217,70,239,0.85)]'
+                }`}
+              >
+                LP {lpLossPopup.displayLp}
+              </div>
+
+              {/* Progressive Digital Gauge Drain Bar */}
+              <div className="relative z-10 w-full h-3 rounded-full bg-slate-950 border border-amber-400/40 overflow-hidden mt-2">
+                <div
+                  className="absolute inset-y-0 left-0 bg-rose-400/40 transition-all duration-150"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, (lpLossPopup.fromLp / 8000) * 100))}%`,
+                  }}
+                />
+                <div
+                  className={`relative h-full transition-all duration-75 ${
+                    lpLossPopup.isCritical || lpLossPopup.isLethal
+                      ? 'bg-gradient-to-r from-rose-600 via-fuchsia-500 to-amber-300'
+                      : 'bg-gradient-to-r from-cyan-500 via-fuchsia-400 to-yellow-200'
+                  }`}
+                  style={{
+                    width: `${Math.max(0, Math.min(100, (lpLossPopup.displayLp / 8000) * 100))}%`,
+                  }}
+                />
+              </div>
+
+              <div className="relative z-10 mt-1.5 flex items-center justify-between text-[10px] font-mono-num text-slate-300">
+                <span>AVANT : {lpLossPopup.fromLp} LP</span>
+                <span
+                  data-testid="lp-loss-psycho-percent"
+                  className="px-2 py-0.5 rounded bg-fuchsia-500/25 border border-fuchsia-400/75 text-fuchsia-200 font-black shadow-[0_0_12px_rgba(217,70,239,0.5)]"
+                >
+                  ⚡ TENSION {psychoPct}%
+                </span>
+                <span className="text-amber-300 font-bold">
+                  {lpLossPopup.isLethal
+                    ? 'ZÉRO LP — DÉFAITE !'
+                    : lpLossPopup.isCritical
+                      ? 'SEUIL CRITIQUE < 2000 LP'
+                      : `CIBLE : ${lpLossPopup.toLp} LP`}
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 5. Enhanced Boss Monster / Egyptian God / Exodia 3D Hologram Cut-In */}
       {aceCutIn && (() => {
         const cutInBp = getHoloSculptBlueprint(aceCutIn.card);
@@ -1697,9 +1923,18 @@ export function DuelArenaView({
       <div className="relative z-10 w-full h-full flex flex-col justify-between pointer-events-none">
         {/* TOP BAR — Opponent Fighting-Game LP Bar, Phase Stepper & Compact Controls */}
         <header className="pointer-events-auto flex items-center justify-between gap-2 px-2.5 sm:px-5 py-1.5 sm:py-2 bg-[#070b15]/92 border-b border-amber-500/35">
-          {/* Opponent Fighting-Game LP Bar with Trailing Damage Ghost */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-[145px] sm:min-w-[280px]">
-            <div className="flex-1">
+          {/* Opponent Fighting-Game LP Bar with Symmetrical Duel Disk Chassis & Avatar Medallion */}
+          <div
+            data-testid="opponent-duel-disk-chassis"
+            className="duel-disk-lp-chassis px-3 py-1.5 rounded-xl border border-rose-500/45 flex items-center gap-2 sm:gap-2.5 min-w-[155px] sm:min-w-[295px]"
+          >
+            <div
+              aria-hidden="true"
+              className="hidden sm:flex w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 via-red-700 to-slate-950 border border-amber-300/80 items-center justify-center font-display text-xs font-black text-amber-200 shadow-[0_0_12px_rgba(244,63,94,0.45)] shrink-0"
+            >
+              {opponent.name.slice(0, 1).toUpperCase()}
+            </div>
+            <div className="flex-1 min-w-0">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="font-display text-xs sm:text-sm font-bold text-rose-200 truncate">
                   {opponent.name}
@@ -1723,7 +1958,7 @@ export function DuelArenaView({
                   style={{ width: `${Math.max(0, Math.min(100, (opponent.lp / opponent.maxLp) * 100))}%` }}
                 />
               </div>
-              <div className="flex items-center gap-3 mt-0.5 text-[10px] text-slate-300 font-mono-num">
+              <div className="flex items-center gap-2.5 mt-0.5 text-[10px] text-slate-300 font-mono-num">
                 <span>Main {opponent.hand.length}</span>
                 <span>Deck {opponent.deck.length}</span>
                 <button
@@ -1731,8 +1966,11 @@ export function DuelArenaView({
                   onClick={() => setGraveyardModalSide('opponent')}
                   className="text-amber-300 hover:underline cursor-pointer"
                 >
-                  Cimetière {opponent.graveyard.length}
+                  Cim. {opponent.graveyard.length}
                 </button>
+                {(opponent.banished?.length ?? 0) > 0 && (
+                  <span className="text-fuchsia-300">Banni {opponent.banished.length}</span>
+                )}
                 {opponent.swordsTurnsRemaining > 0 && (
                   <span className="text-yellow-300 font-bold">
                     Épées ({opponent.swordsTurnsRemaining}t)
@@ -1742,7 +1980,7 @@ export function DuelArenaView({
             </div>
           </div>
 
-          {/* Center Phase Stepper & Special Rules */}
+          {/* Center Phase Stepper, Active 3D Universe Arena Switcher & Special Rules */}
           <div className="hidden md:flex flex-col items-center gap-1">
             <div className="flex items-center gap-1.5">
               <span className="font-display text-[11px] font-bold text-amber-300 mr-1 whitespace-nowrap">
@@ -1763,6 +2001,71 @@ export function DuelArenaView({
                   </span>
                 );
               })}
+              <div
+                data-testid="duel-arena-universe-badge"
+                className="ml-1.5 flex items-center gap-1 px-2 py-0.5 rounded bg-[#0c162c] border border-cyan-400/50 text-[10px] font-display text-cyan-200"
+              >
+                <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
+                <select
+                  data-testid="duel-arena-switcher"
+                  aria-label="Changer d'univers d'arène 3D"
+                  value={duel.arenaSkin}
+                  onChange={(e) => {
+                    const nextSkin = e.target.value as ArenaSkinId;
+                    soundEngine.playHoloHumZoom(2);
+                    setDuel((prev) => ({ ...prev, arenaSkin: nextSkin }));
+                  }}
+                  className="bg-transparent text-cyan-200 font-display font-bold text-[10px] focus:outline-none cursor-pointer"
+                >
+                  {ALL_UNIVERSE_ARENAS.map((skinId) => (
+                    <option key={skinId} value={skinId} className="bg-[#091224] text-amber-200">
+                      {ARENA_UNIVERSE_LABELS[skinId].title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div
+                data-testid="duel-epic-music-badge"
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#180d2c] border border-amber-400/55 text-[10px] font-display text-amber-200"
+              >
+                {settings.musicEnabled ? (
+                  <span
+                    data-testid="duel-epic-music-eq"
+                    aria-hidden="true"
+                    className="flex items-end gap-[1.5px] h-3"
+                  >
+                    <span className="w-[2px] h-2 bg-amber-400 animate-pulse" />
+                    <span className="w-[2px] h-3 bg-cyan-300 animate-bounce" />
+                    <span className="w-[2px] h-1.5 bg-fuchsia-400 animate-pulse" />
+                  </span>
+                ) : (
+                  <Music className="w-3 h-3 text-slate-500 shrink-0" />
+                )}
+                <select
+                  data-testid="duel-epic-music-switcher"
+                  aria-label="Choisir l'hymne musical épique du combat"
+                  value={epicTrackId}
+                  onChange={(e) => {
+                    const nextTrack = e.target.value as EpicCombatTrackId;
+                    setEpicTrackId(nextTrack);
+                    soundEngine.setEpicCombatTrack(nextTrack);
+                  }}
+                  className="bg-transparent text-amber-200 font-display font-bold text-[10px] focus:outline-none cursor-pointer"
+                >
+                  <option value="auto_epic" className="bg-[#091224] text-cyan-200">
+                    ⚡ OST Épique Dynamique (Auto)
+                  </option>
+                  {(
+                    Object.keys(EPIC_COMBAT_MUSIC_TRACKS) as Array<
+                      Exclude<EpicCombatTrackId, 'auto_epic'>
+                    >
+                  ).map((trackKey) => (
+                    <option key={trackKey} value={trackKey} className="bg-[#091224] text-amber-200">
+                      🎵 {EPIC_COMBAT_MUSIC_TRACKS[trackKey].title}
+                    </option>
+                  ))}
+                </select>
+              </div>
               {isMultiplayer && (
                 <span
                   className={`ml-2 px-2 py-0.5 rounded text-[11px] font-mono-num font-bold flex items-center gap-1 border ${
@@ -2704,31 +3007,44 @@ export function DuelArenaView({
         >
           {/* Context Action Bar (Player LP + Mobile Drag Posture Toggle + Click Actions + Phase Advance CTA) */}
           <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 min-h-[28px] sm:min-h-[34px]">
-            {/* Player Fighting-Game LP Bar + Mobile Touch Drag Posture Toggle */}
+            {/* Player Symmetrical Duel Disk LP Chassis + Mobile Touch Drag Posture Toggle */}
             <div className="flex items-center gap-2 sm:gap-3">
-              <div className={isMobile ? 'min-w-[116px]' : 'min-w-[175px] sm:min-w-[225px]'}>
-                <div className="flex items-baseline justify-between gap-1.5">
-                  <span className="font-display text-[11px] sm:text-xs font-bold text-cyan-200 truncate max-w-[72px] sm:max-w-none">
-                    {player.name}
-                  </span>
-                  <span
-                    data-testid="player-lp"
-                    className="font-mono-num text-sm sm:text-xl font-black text-amber-300"
-                  >
-                    LP {displayPlayerLp}
-                  </span>
+              <div
+                data-testid="player-duel-disk-chassis"
+                className={`duel-disk-lp-chassis px-2.5 sm:px-3 py-1 rounded-xl border border-cyan-400/45 flex items-center gap-2 ${
+                  isMobile ? 'min-w-[126px]' : 'min-w-[195px] sm:min-w-[260px]'
+                }`}
+              >
+                <div
+                  aria-hidden="true"
+                  className="hidden sm:flex w-7 h-7 rounded-lg bg-gradient-to-br from-amber-300 via-amber-500 to-cyan-700 border border-amber-200 items-center justify-center font-display text-xs font-black text-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.45)] shrink-0"
+                >
+                  {player.name.slice(0, 1).toUpperCase()}
                 </div>
-                <div className="relative w-full h-2 sm:h-2.5 rounded-sm bg-slate-950 border border-cyan-500/50 overflow-hidden shadow-inner">
-                  {/* Delayed trailing white/amber damage drain bar */}
-                  <div
-                    className="absolute inset-y-0 left-0 bg-amber-200/85 transition-all duration-500 ease-out"
-                    style={{ width: `${Math.max(0, Math.min(100, (ghostPlayerLp / player.maxLp) * 100))}%` }}
-                  />
-                  {/* Live current LP bar */}
-                  <div
-                    className="relative h-full bg-gradient-to-r from-cyan-500 via-sky-400 to-amber-300 transition-all duration-150"
-                    style={{ width: `${Math.max(0, Math.min(100, (player.lp / player.maxLp) * 100))}%` }}
-                  />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-baseline justify-between gap-1.5">
+                    <span className="font-display text-[11px] sm:text-xs font-bold text-cyan-200 truncate max-w-[72px] sm:max-w-none">
+                      {player.name}
+                    </span>
+                    <span
+                      data-testid="player-lp"
+                      className="font-mono-num text-sm sm:text-xl font-black text-amber-300"
+                    >
+                      LP {displayPlayerLp}
+                    </span>
+                  </div>
+                  <div className="relative w-full h-2 sm:h-2.5 rounded-sm bg-slate-950 border border-cyan-500/50 overflow-hidden shadow-inner">
+                    {/* Delayed trailing white/amber damage drain bar */}
+                    <div
+                      className="absolute inset-y-0 left-0 bg-amber-200/85 transition-all duration-500 ease-out"
+                      style={{ width: `${Math.max(0, Math.min(100, (ghostPlayerLp / player.maxLp) * 100))}%` }}
+                    />
+                    {/* Live current LP bar */}
+                    <div
+                      className="relative h-full bg-gradient-to-r from-cyan-500 via-sky-400 to-amber-300 transition-all duration-150"
+                      style={{ width: `${Math.max(0, Math.min(100, (player.lp / player.maxLp) * 100))}%` }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -2771,6 +3087,9 @@ export function DuelArenaView({
                 >
                   Cimetière {player.graveyard.length}
                 </button>
+                {(player.banished?.length ?? 0) > 0 && (
+                  <span className="text-fuchsia-300">Banni {player.banished.length}</span>
+                )}
                 {isPlayerTurn && (duel.phase === 'MP1' || duel.phase === 'MP2') && (
                   <span
                     data-testid="playable-count-badge"

@@ -19,6 +19,7 @@ import { getCard } from '../game/cardDatabase';
 import { generateDraftPool } from '../game/economy';
 import { soundEngine } from '../game/soundEngine';
 import { PlayerProfile } from '../game/types';
+import { CardArtwork } from './CardArtwork';
 import { CardVisual } from './CardVisual';
 import { MenuAmbientBackdrop } from './MenuAmbientBackdrop';
 
@@ -198,6 +199,32 @@ export function MultiplayerLobbyView({
     return pickedIndices.map((idx) => draftPool.mainPool[idx]);
   }, [draftPool, pickedIndices]);
 
+  const draftRatioStats = useMemo(() => {
+    let monsters = 0;
+    let lowLvMonsters = 0;
+    let spells = 0;
+    let traps = 0;
+    for (const id of pickedMainDeck) {
+      const c = getCard(id);
+      if (c.category === 'SPELL') spells += 1;
+      else if (c.category === 'TRAP') traps += 1;
+      else {
+        monsters += 1;
+        if ((c.level ?? 4) <= 4) lowLvMonsters += 1;
+      }
+    }
+    return { monsters, lowLvMonsters, spells, traps };
+  }, [pickedMainDeck]);
+
+  const activeAceCard = useMemo(() => {
+    let best = getCard(profile.activeDeck[0] ?? 'dragon_blanc_yeux_bleus');
+    for (const id of profile.activeDeck) {
+      const c = getCard(id);
+      if ((c.atk ?? 0) > (best.atk ?? 0)) best = c;
+    }
+    return best;
+  }, [profile.activeDeck]);
+
   const activeRoundIdx = Math.min(2, Math.max(0, tournamentRound - 1));
   const currentMatch = TOURNAMENT_ROUNDS[activeRoundIdx];
 
@@ -292,6 +319,32 @@ export function MultiplayerLobbyView({
                   <p className="text-sm text-slate-300 mt-2 leading-relaxed">
                     Rejoignez la file d’attente en temps réel ou créez un salon privé pour affronter un ami avec votre Deck actif ({profile.activeDeck.length} cartes + {profile.extraDeck.length} Extra).
                   </p>
+                </div>
+
+                {/* Active Deck Tactical Readiness Card */}
+                <div
+                  data-testid="online-active-deck-card"
+                  className="p-3.5 rounded-xl bg-[#091224] border border-cyan-500/35 flex items-center gap-3.5"
+                >
+                  <div className="w-12 h-12 rounded-lg overflow-hidden border border-amber-400/70 shrink-0">
+                    <CardArtwork card={activeAceCard} className="w-full h-full object-cover" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-display font-bold text-cyan-300 uppercase">
+                        Deck Équipé Prêt au Combat
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-mono-num font-bold text-emerald-300">
+                        VALIDE 1v1
+                      </span>
+                    </div>
+                    <div className="font-display text-xs font-bold text-white truncate mt-0.5">
+                      Carte Maîtresse : {activeAceCard.name} ({activeAceCard.atk ?? 0} ATK)
+                    </div>
+                    <div className="text-[11px] font-mono-num text-slate-300">
+                      Main Deck : {profile.activeDeck.length} cartes · Extra Deck : {profile.extraDeck.length} cartes
+                    </div>
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-3">
@@ -468,14 +521,30 @@ export function MultiplayerLobbyView({
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#091122] border border-amber-500/40">
-                    <span className="font-display text-sm font-bold text-white">
-                      Cartes sélectionnées :{' '}
-                      <strong className="font-mono-num text-amber-300">
-                        {pickedIndices.length} / 20
-                      </strong>{' '}
-                      (+ {draftPool.extraPool.length} cartes Extra Deck incluses)
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#091122] border border-amber-500/40">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-display text-sm font-bold text-white">
+                        Cartes sélectionnées :{' '}
+                        <strong className="font-mono-num text-amber-300">
+                          {pickedIndices.length} / 20
+                        </strong>{' '}
+                        (+ {draftPool.extraPool.length} Extra Deck)
+                      </span>
+                      <div
+                        data-testid="draft-ratio-helper"
+                        className="flex flex-wrap items-center gap-2 text-[11px] font-mono-num"
+                      >
+                        <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-200">
+                          Monstres : {draftRatioStats.monsters} (Nv1-4 : {draftRatioStats.lowLvMonsters})
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-200">
+                          Magies : {draftRatioStats.spells}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-fuchsia-500/15 border border-fuchsia-400/40 text-fuchsia-200">
+                          Pièges : {draftRatioStats.traps}
+                        </span>
+                      </div>
+                    </div>
                     <motion.button
                       type="button"
                       disabled={pickedIndices.length !== 20}
@@ -565,30 +634,51 @@ export function MultiplayerLobbyView({
                 )}
               </div>
 
-              {/* Visual 8-Player Knockout Bracket */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* Visual 8-Player Knockout Bracket with Glowing Connectors & Rival Medallions */}
+              <div
+                data-testid="tournament-bracket-8p"
+                className="relative grid grid-cols-1 md:grid-cols-3 gap-6"
+              >
                 {/* Round 1: Quarterfinals */}
                 <motion.div
                   initial={{ opacity: 0, x: -16 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ delay: 0.06 }}
-                  className="p-4 rounded-xl bg-[#090f1d] border border-slate-800 flex flex-col gap-3"
+                  className="relative p-4 rounded-xl bg-[#090f1d] border border-cyan-500/30 flex flex-col gap-3"
                 >
-                  <div className="font-display text-xs font-bold text-cyan-300 uppercase">
-                    1. Quarts de Finale (8 Joueurs)
+                  <div className="hidden md:block pointer-events-none absolute top-1/2 -right-6 w-6 h-[2px] bg-gradient-to-r from-cyan-400 to-amber-400 shadow-[0_0_10px_rgba(34,211,238,0.8)]" />
+                  <div className="flex items-center justify-between">
+                    <span className="font-display text-xs font-bold text-cyan-300 uppercase">
+                      1. Quarts de Finale (8 Joueurs)
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 font-mono-num text-[10px] font-bold text-cyan-200">
+                      +120G
+                    </span>
                   </div>
                   <div
-                    className={`p-3 rounded-lg border ${
+                    className={`p-3 rounded-lg border flex items-center gap-3 ${
                       tournamentRound <= 1
                         ? 'bg-amber-500/15 border-amber-400 shadow-[0_0_20px_rgba(250,204,21,0.22)]'
                         : 'bg-emerald-950/40 border-emerald-500/50'
                     }`}
                   >
-                    <div className="flex justify-between text-xs font-display font-bold">
-                      <span className="text-amber-300">{profile.duelistName} (Vous)</span>
-                      <span>{tournamentRound > 1 ? 'QUALIFIÉ' : 'MATCH 1'}</span>
+                    <div className="w-10 h-10 rounded-lg overflow-hidden border border-amber-400/70 shrink-0">
+                      <CardArtwork
+                        card={getCard('dragon_noir_yeux_rouges')}
+                        className="w-full h-full object-cover"
+                      />
                     </div>
-                    <div className="text-xs text-slate-300 mt-1">vs Rex Raptor</div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex justify-between text-xs font-display font-bold">
+                        <span className="text-amber-300 truncate">{profile.duelistName} (Vous)</span>
+                        <span className="shrink-0 ml-1">
+                          {tournamentRound > 1 ? 'QUALIFIÉ' : 'MATCH 1'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-300 mt-0.5">
+                        vs Rex Raptor · <span className="text-amber-200/90">Dragon Noir</span>
+                      </div>
+                    </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 text-[11px] text-slate-400">
                     Joey Wheeler vs Bandit Keith → <strong className="text-slate-200">Joey</strong>
@@ -606,13 +696,19 @@ export function MultiplayerLobbyView({
                   initial={{ opacity: 0, y: 14 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.14 }}
-                  className="p-4 rounded-xl bg-[#090f1d] border border-slate-800 flex flex-col justify-center gap-3"
+                  className="relative p-4 rounded-xl bg-[#090f1d] border border-cyan-500/35 flex flex-col justify-center gap-3"
                 >
-                  <div className="font-display text-xs font-bold text-cyan-300 uppercase">
-                    2. Demi-Finales (4 Joueurs)
+                  <div className="hidden md:block pointer-events-none absolute top-1/2 -right-6 w-6 h-[2px] bg-gradient-to-r from-amber-400 to-yellow-300 shadow-[0_0_12px_rgba(250,204,21,0.85)]" />
+                  <div className="flex items-center justify-between">
+                    <span className="font-display text-xs font-bold text-cyan-300 uppercase">
+                      2. Demi-Finales (4 Joueurs)
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 font-mono-num text-[10px] font-bold text-amber-200">
+                      +180G
+                    </span>
                   </div>
                   <div
-                    className={`p-3 rounded-lg border ${
+                    className={`p-3 rounded-lg border flex items-center gap-3 ${
                       tournamentRound === 2
                         ? 'bg-amber-500/15 border-amber-400 shadow-[0_0_20px_rgba(250,204,21,0.22)]'
                         : tournamentRound > 2
@@ -620,34 +716,46 @@ export function MultiplayerLobbyView({
                           : 'bg-slate-900/60 border-slate-800'
                     }`}
                   >
-                    <div className="flex justify-between text-xs font-display font-bold">
-                      <span className="text-amber-300">
-                        {tournamentRound >= 2 ? profile.duelistName : 'Vainqueur Quart 1'}
-                      </span>
-                      <span>
-                        {tournamentRound > 2 ? 'QUALIFIÉ' : tournamentRound === 2 ? 'MATCH 2' : '—'}
-                      </span>
+                    <div className="w-10 h-10 rounded-lg overflow-hidden border border-cyan-400/70 shrink-0">
+                      <CardArtwork card={getCard('jinzo')} className="w-full h-full object-cover" />
                     </div>
-                    <div className="text-xs text-slate-300 mt-1">vs Joey Wheeler</div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex justify-between text-xs font-display font-bold">
+                        <span className="text-amber-300 truncate">
+                          {tournamentRound >= 2 ? profile.duelistName : 'Vainqueur Quart 1'}
+                        </span>
+                        <span className="shrink-0 ml-1">
+                          {tournamentRound > 2 ? 'QUALIFIÉ' : tournamentRound === 2 ? 'MATCH 2' : '—'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-300 mt-0.5">
+                        vs Joey Wheeler · <span className="text-cyan-200/90">Jinzo & Dragon Noir</span>
+                      </div>
+                    </div>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-xs text-slate-300">
                     Seto Kaiba vs Mai Valentine → <strong className="text-cyan-300">Seto Kaiba</strong>
                   </div>
                 </motion.div>
 
-                {/* Round 3: Grand Final */}
+                {/* Round 3: Grand Final with Millennium Trophy Emblem */}
                 <motion.div
                   initial={{ opacity: 0, x: 16 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ delay: 0.22 }}
-                  className="p-4 rounded-xl bg-[#090f1d] border border-amber-500/40 flex flex-col justify-center gap-3"
+                  className="relative p-4 rounded-xl bg-gradient-to-b from-[#131b31] to-[#090f1d] border-2 border-amber-400/70 flex flex-col justify-center gap-3 shadow-[0_0_28px_rgba(234,179,8,0.18)]"
                 >
-                  <div className="font-display text-xs font-bold text-amber-300 uppercase flex items-center gap-1.5">
-                    <Crown className="w-4 h-4" />
-                    3. Grande Finale Battle City
+                  <div className="flex items-center justify-between">
+                    <div className="font-display text-xs font-bold text-amber-300 uppercase flex items-center gap-1.5">
+                      <Crown className="w-4 h-4" />
+                      3. Grande Finale Battle City
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-300/60 font-mono-num text-[10px] font-black text-amber-200">
+                      +500G + COUPE
+                    </span>
                   </div>
                   <div
-                    className={`p-4 rounded-lg border ${
+                    className={`p-4 rounded-lg border flex items-center gap-3 ${
                       tournamentRound === 3
                         ? 'bg-amber-500/20 border-amber-400 shadow-[0_0_24px_rgba(250,204,21,0.3)]'
                         : tournamentRound >= 4
@@ -655,15 +763,23 @@ export function MultiplayerLobbyView({
                           : 'bg-slate-900/60 border-slate-800'
                     }`}
                   >
-                    <div className="font-display text-sm font-black text-amber-300">
-                      {tournamentRound >= 4
-                        ? `CHAMPION : ${profile.duelistName} !`
-                        : tournamentRound === 3
-                          ? `${profile.duelistName} vs Seto Kaiba`
-                          : 'En attente des Finalistes'}
+                    <div className="w-12 h-12 rounded-lg overflow-hidden border-2 border-amber-300 shrink-0 shadow-[0_0_12px_rgba(250,204,21,0.35)]">
+                      <CardArtwork
+                        card={getCard('dragon_blanc_yeux_bleus')}
+                        className="w-full h-full object-cover"
+                      />
                     </div>
-                    <div className="text-xs text-slate-300 mt-1">
-                      Récompense Finale : +500 Gemmes & Trophée Battle City
+                    <div className="min-w-0 flex-1">
+                      <div className="font-display text-sm font-black text-amber-300">
+                        {tournamentRound >= 4
+                          ? `CHAMPION : ${profile.duelistName} !`
+                          : tournamentRound === 3
+                            ? `${profile.duelistName} vs Seto Kaiba`
+                            : 'Finale vs Seto Kaiba'}
+                      </div>
+                      <div className="text-xs text-slate-300 mt-1">
+                        Boss : Dragon Blanc & Obelisk · +500 Gemmes
+                      </div>
                     </div>
                   </div>
                 </motion.div>

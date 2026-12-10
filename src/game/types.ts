@@ -297,7 +297,8 @@ export type ArenaSkinId =
   | 'battle_city_crimson'
   | 'shadow_realm_void'
   | 'pharaoh_sanctuary'
-  | 'cyber_dome';
+  | 'cyber_dome'
+  | 'nordic_frost';
 export type SleeveSkinId =
   | 'millennium_eye'
   | 'kaiba_blue_eyes'
@@ -350,6 +351,8 @@ export interface PlayerProfile {
   solvedPuzzleIds: string[];
   unlockedArenas: ArenaSkinId[];
   equippedArena: ArenaSkinId;
+  arenaSelectionMode?: 'random' | 'manual';
+  lastRandomArena?: ArenaSkinId;
   unlockedSleeves: SleeveSkinId[];
   equippedSleeve: SleeveSkinId;
   unlockedCompanions: CompanionId[];

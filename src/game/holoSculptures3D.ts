@@ -16,6 +16,9 @@ export type HoloMorphologyId =
   | 'dual_blade_paladin'
   | 'fiend_archdemon'
   | 'primal_fang_beast'
+  | 'armored_scarab_insect'
+  | 'crystalline_dragon_egg'
+  | 'luminous_twin_elves'
   | 'spell_swords_of_light'
   | 'spell_dark_hole_vortex'
   | 'spell_monster_reborn_ankh'
@@ -60,6 +63,7 @@ export type HoloAnimState =
 
 export interface HoloAnimContext {
   elapsed: number;
+  dt?: number; // Frame delta in seconds for smooth 0.35s organic pose interpolation
   zoneIndex: number;
   state: HoloAnimState;
   stateProgress?: number; // 0..1 for ENTERING, ATTACK_CHOREOGRAPHY, GUARD_IMPACT, KO_FALL
@@ -89,10 +93,13 @@ export interface ComputedHoloPose {
   tailWaveFreq: number;
   orbitSpeed: number;
   shieldVisible: boolean;
+  shieldScale: number;
   shieldVibrate: number;
   eyeEmissive: number;
   rimIntensity: number;
   chargeGlow: number;
+  hoverGridIntensity: number;
+  deathCrackIntensity: number;
   koTiltX: number;
   koSinkY: number;
   glitchSpike: number;
@@ -120,6 +127,8 @@ export interface SolidVisionUniforms {
   uHoloRimIntensity: { value: number };
   uHoloGlitch: { value: number };
   uHoloCharge: { value: number };
+  uHoloHoverGrid: { value: number };
+  uHoloDeathCrack: { value: number };
 }
 
 export interface ArticulatedHoloParts {
@@ -141,6 +150,16 @@ export interface ArticulatedHoloParts {
   weaponGroup?: THREE.Object3D;
   tailOrCape?: THREE.Object3D;
   tailSegments?: THREE.Object3D[];
+  capeSegments?: THREE.Object3D[];
+  energyCoreMesh?: THREE.Object3D;
+  floatingParticles?: Array<{
+    mesh: THREE.Object3D;
+    baseAngle: number;
+    radius: number;
+    baseY: number;
+    speed: number;
+    bobAmp: number;
+  }>;
   haloRing?: THREE.Object3D;
   secondaryHaloRing?: THREE.Object3D;
   orbitGroup?: THREE.Group;
@@ -149,6 +168,12 @@ export interface ArticulatedHoloParts {
   eyeMaterial?: THREE.MeshStandardMaterial;
   clockHands?: THREE.Object3D[];
   uniforms: SolidVisionUniforms;
+  // Persistent smooth-blending state (eliminates instant snaps on hover or stance transitions!)
+  smoothedPose?: ComputedHoloPose;
+  lastAnimElapsed?: number;
+  orbitAngle?: number;
+  haloAngle?: number;
+  tailPhase?: number;
 }
 
 type SurfaceTextureKind = 'scales' | 'armor' | 'fur' | 'runeCloth' | 'crystal';
@@ -222,10 +247,13 @@ export function computeHoloAnimPose(
     tailWaveFreq: 1.0,
     orbitSpeed: 1.05,
     shieldVisible: Boolean(ctx.isDefense),
+    shieldScale: ctx.isDefense ? 1.0 : 0.0,
     shieldVibrate: 0,
     eyeEmissive: 2.4 + Math.sin(phase * 1.4) * 0.35,
     rimIntensity: 1.08,
     chargeGlow: 0,
+    hoverGridIntensity: 0,
+    deathCrackIntensity: 0,
     koTiltX: 0,
     koSinkY: 0,
     glitchSpike: 0,
@@ -286,9 +314,11 @@ export function computeHoloAnimPose(
     pose.wingOuterLagAngle = -collapse * 0.55;
     pose.armRaiseX = 0.55 * collapse;
     pose.eyeEmissive = Math.max(0.05, 2.4 * (1 - p) * (Math.sin(p * 42) > -0.2 ? 1 : 0.15));
-    pose.rimIntensity = 1.2 + collapse * 1.4;
-    pose.glitchSpike = Math.min(1, 0.28 + collapse * 0.92);
-    pose.orbitSpeed = 3.8;
+    pose.rimIntensity = 1.35 + collapse * 1.85;
+    pose.chargeGlow = 0.25 + collapse * 0.9;
+    pose.deathCrackIntensity = Math.min(1, Math.pow(p, 0.75) * 1.15);
+    pose.glitchSpike = Math.min(1, 0.28 + collapse * 0.95);
+    pose.orbitSpeed = 3.8 + collapse * 2.2;
     return pose;
   }
 
@@ -386,9 +416,9 @@ export function computeHoloAnimPose(
   }
 
   if (state === 'HOVER_OR_INSPECT' || ctx.isHoveredOrInspected) {
-    // Immediate physical heroic flare when hovering or inspecting in 3D Close-Up!
+    // Organic heroic flare when hovering or inspecting in 3D Close-Up (smoothly blended over 0.35s!)
     pose.torsoBreathScale = 1.045 + breath * 0.03;
-    pose.wingBaseY = 0.16; // spreads wings wide dramatically
+    pose.wingBaseY = 0.16; // spreads wings wide smoothly
     pose.wingFlapAngle = Math.sin(phase * 2.1) * 0.34;
     pose.wingOuterLagAngle = Math.sin(phase * 2.1 - 0.65) * 0.38;
     pose.headYaw = Math.sin(elapsed * 1.35) * 0.14;
@@ -396,8 +426,9 @@ export function computeHoloAnimPose(
     pose.jawOpen = 0.24 + Math.max(0, breath) * 0.24;
     pose.weaponSwingX = 0.06 + breath * 0.09;
     pose.eyeEmissive = 3.85 + Math.sin(phase * 2.2) * 0.45;
-    pose.rimIntensity = 1.65;
+    pose.rimIntensity = 1.72;
     pose.chargeGlow = 0.45;
+    pose.hoverGridIntensity = 1.0;
     pose.orbitSpeed = 2.15;
     pose.tailWaveAmp = 0.22;
     return pose;
@@ -422,6 +453,55 @@ export function computeHoloAnimPose(
   }
 
   return pose;
+}
+
+/**
+ * Pure frame-rate-independent exponential damping pose blender.
+ * Calibrated so `transitionSeconds = 0.35` produces a silky, organic 0.35s transition
+ * with soft inertia between any two 3D poses (hover, inspect, idle, defense, ready taunt, attack).
+ */
+export function blendHoloPose(
+  current: ComputedHoloPose,
+  target: ComputedHoloPose,
+  dt: number,
+  transitionSeconds = 0.35
+): ComputedHoloPose {
+  const safeDt = Math.max(0.001, Math.min(0.12, dt));
+  const lambda = 3.6 / Math.max(0.05, transitionSeconds);
+  const alpha = 1 - Math.exp(-lambda * safeDt);
+  const lerp = (a: number, b: number) => a + (b - a) * alpha;
+
+  const shieldScale = lerp(current.shieldScale, target.shieldScale);
+  return {
+    entranceY: lerp(current.entranceY, target.entranceY),
+    entranceSpinY: lerp(current.entranceSpinY, target.entranceSpinY),
+    entranceScale: lerp(current.entranceScale, target.entranceScale),
+    torsoLeanX: lerp(current.torsoLeanX, target.torsoLeanX),
+    torsoBreathScale: lerp(current.torsoBreathScale, target.torsoBreathScale),
+    headYaw: lerp(current.headYaw, target.headYaw),
+    headPitch: lerp(current.headPitch, target.headPitch),
+    jawOpen: lerp(current.jawOpen, target.jawOpen),
+    wingBaseY: lerp(current.wingBaseY, target.wingBaseY),
+    wingFlapAngle: lerp(current.wingFlapAngle, target.wingFlapAngle),
+    wingOuterLagAngle: lerp(current.wingOuterLagAngle, target.wingOuterLagAngle),
+    armRaiseX: lerp(current.armRaiseX, target.armRaiseX),
+    weaponSwingX: lerp(current.weaponSwingX, target.weaponSwingX),
+    weaponSwingZ: lerp(current.weaponSwingZ, target.weaponSwingZ),
+    tailWaveAmp: lerp(current.tailWaveAmp, target.tailWaveAmp),
+    tailWaveFreq: lerp(current.tailWaveFreq, target.tailWaveFreq),
+    orbitSpeed: lerp(current.orbitSpeed, target.orbitSpeed),
+    shieldVisible: target.shieldVisible || shieldScale > 0.04,
+    shieldScale,
+    shieldVibrate: lerp(current.shieldVibrate, target.shieldVibrate),
+    eyeEmissive: lerp(current.eyeEmissive, target.eyeEmissive),
+    rimIntensity: lerp(current.rimIntensity, target.rimIntensity),
+    chargeGlow: lerp(current.chargeGlow, target.chargeGlow),
+    hoverGridIntensity: lerp(current.hoverGridIntensity, target.hoverGridIntensity),
+    deathCrackIntensity: lerp(current.deathCrackIntensity, target.deathCrackIntensity),
+    koTiltX: lerp(current.koTiltX, target.koTiltX),
+    koSinkY: lerp(current.koSinkY, target.koSinkY),
+    glitchSpike: lerp(current.glitchSpike, target.glitchSpike),
+  };
 }
 
 /**
@@ -658,6 +738,65 @@ export function getHoloSculptBlueprint(card: CardDefinition): HoloSculptBlueprin
       wingSpanScale: 1.0,
       breathingRate: 2.4,
       hoverAmplitude: 0.12,
+      parallaxDepth: 0.14,
+    };
+  }
+
+  // Bespoke 3D Sculptures for Man-Eater Bug, White Stone of Legend & Gemini Elf (fixes mismatched generic models!)
+  if (
+    id === 'insecte_mangeur_hommes' ||
+    card.monsterType === 'Insecte' ||
+    name.includes('insecte')
+  ) {
+    return {
+      cardId: card.id,
+      morphology: 'armored_scarab_insect',
+      sculptTitle: 'Scarabée Prédateur Blindé · Mandibules de Chitine & Carapace',
+      loreHighlight:
+        card.loreText || 'Insecte géant embusqué dont les mandibules broient même les titans.',
+      attackSignature: 'abyssal_claw_rend',
+      attackName: 'Embuscade Mandibulaire Mortelle !',
+      roarProfile: 'fiend_growl',
+      runicTier: 2,
+      wingSpanScale: 1.08,
+      breathingRate: 2.9,
+      hoverAmplitude: 0.08,
+      parallaxDepth: 0.13,
+    };
+  }
+
+  if (id === 'pierre_blanche_legende' || name.includes('pierre blanche')) {
+    return {
+      cardId: card.id,
+      morphology: 'crystalline_dragon_egg',
+      sculptTitle: 'Relique Ovoïde Cristalline · Noyau Draconique aux Yeux Bleus',
+      loreHighlight:
+        card.loreText || 'Œuf draconique sacré renfermant l’essence lumineuse du Dragon Blanc.',
+      attackSignature: 'burst_stream_lightning',
+      attackName: 'Résonance de la Pierre Blanche !',
+      roarProfile: 'arcane_chant',
+      runicTier: 2,
+      wingSpanScale: 1.0,
+      breathingRate: 2.2,
+      hoverAmplitude: 0.16,
+      parallaxDepth: 0.14,
+    };
+  }
+
+  if (id === 'soldat_gemini' || id === 'elfes_gemeaux' || name.includes('gémeau')) {
+    return {
+      cardId: card.id,
+      morphology: 'luminous_twin_elves',
+      sculptTitle: 'Duo d’Elfes Gémeaux Synchronisés · Lames jumelles & Diadèmes',
+      loreHighlight:
+        card.loreText || 'Deux guerrières elfes qui attaquent en parfaite harmonie céleste.',
+      attackSignature: 'excalibur_twin_slash',
+      attackName: 'Frappe Synchronisée des Gémeaux !',
+      roarProfile: 'arcane_chant',
+      runicTier: 2,
+      wingSpanScale: 1.12,
+      breathingRate: 2.3,
+      hoverAmplitude: 0.11,
       parallaxDepth: 0.14,
     };
   }
@@ -914,6 +1053,45 @@ function getMonsterPalette(card: CardDefinition, blueprint: HoloSculptBlueprint)
     };
   }
 
+  if (blueprint.morphology === 'armored_scarab_insect') {
+    return {
+      primary: '#3f6212',
+      secondary: '#1a2e05',
+      accent: '#eab308',
+      glow: '#ef4444',
+      holoRim: '#84cc16',
+      membrane: '#a3e635',
+      primaryMetal: 0.72,
+      primaryRough: 0.24,
+      surfaceKind: 'armor',
+    };
+  }
+  if (blueprint.morphology === 'crystalline_dragon_egg') {
+    return {
+      primary: '#e0f2fe',
+      secondary: '#38bdf8',
+      accent: '#facc15',
+      glow: '#22d3ee',
+      holoRim: '#67e8f9',
+      membrane: '#bae6fd',
+      primaryMetal: 0.88,
+      primaryRough: 0.12,
+      surfaceKind: 'crystal',
+    };
+  }
+  if (blueprint.morphology === 'luminous_twin_elves') {
+    return {
+      primary: '#fef3c7',
+      secondary: '#0284c7',
+      accent: '#facc15',
+      glow: '#38bdf8',
+      holoRim: '#fde047',
+      membrane: '#7dd3fc',
+      primaryMetal: 0.65,
+      primaryRough: 0.22,
+      surfaceKind: 'runeCloth',
+    };
+  }
   if (blueprint.morphology === 'fluffy_kuriboh') {
     return {
       primary: '#5a3921',
@@ -1190,7 +1368,7 @@ function getProceduralHoloTextures(kind: SurfaceTextureKind): CachedSurfaceMaps 
       draw: (bCtx: CanvasRenderingContext2D, rCtx: CanvasRenderingContext2D, size: number) => void,
       repeat = 2
     ): CachedSurfaceMaps => {
-      const size = 256;
+      const size = 512;
       const bCanvas = document.createElement('canvas');
       bCanvas.width = size;
       bCanvas.height = size;
@@ -1217,23 +1395,31 @@ function getProceduralHoloTextures(kind: SurfaceTextureKind): CachedSurfaceMaps 
 
     cachedSurfaceMapBank = {
       scales: buildMapPair((bCtx, rCtx, s) => {
-        bCtx.fillStyle = '#383838';
+        bCtx.fillStyle = '#2c2c2c';
         bCtx.fillRect(0, 0, s, s);
-        rCtx.fillStyle = '#909090';
+        rCtx.fillStyle = '#929292';
         rCtx.fillRect(0, 0, s, s);
-        const step = 32;
-        for (let row = -1; row <= s / step + 1; row++) {
+        const step = 44;
+        for (let row = -1; row <= s / step + 2; row++) {
           for (let col = -1; col <= s / step + 1; col++) {
             const cx = col * step + (row % 2 === 0 ? 0 : step * 0.5);
             const cy = row * (step * 0.72);
-            const g = bCtx.createRadialGradient(cx, cy - 4, 2, cx, cy, step * 0.58);
-            g.addColorStop(0, '#f2f2f2');
-            g.addColorStop(0.68, '#8a8a8a');
-            g.addColorStop(1, '#1e1e1e');
+            const g = bCtx.createRadialGradient(cx, cy - 6, 2, cx, cy, step * 0.6);
+            g.addColorStop(0, '#ffffff');
+            g.addColorStop(0.55, '#a8a8a8');
+            g.addColorStop(0.84, '#444444');
+            g.addColorStop(1, '#141414');
             bCtx.fillStyle = g;
             bCtx.beginPath();
-            bCtx.arc(cx, cy, step * 0.55, 0, Math.PI * 2);
+            bCtx.arc(cx, cy, step * 0.56, 0, Math.PI * 2);
             bCtx.fill();
+            // Central raised scale keel ridge
+            bCtx.strokeStyle = 'rgba(255,255,255,0.45)';
+            bCtx.lineWidth = 2;
+            bCtx.beginPath();
+            bCtx.moveTo(cx, cy - step * 0.34);
+            bCtx.lineTo(cx, cy + step * 0.34);
+            bCtx.stroke();
 
             rCtx.strokeStyle = '#363636';
             rCtx.lineWidth = 2;
@@ -1383,10 +1569,15 @@ function createSolidVisionPbrMaterial(
   } = {}
 ): THREE.MeshStandardMaterial {
   const maps = opts.surfaceKind ? getProceduralHoloTextures(opts.surfaceKind) : null;
-  const mat = new THREE.MeshStandardMaterial({
+  const isGlossy = opts.surfaceKind === 'scales' || opts.surfaceKind === 'crystal' || opts.surfaceKind === 'armor';
+  const mat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(colorHex),
     metalness: opts.metalness ?? 0.45,
     roughness: opts.roughness ?? 0.35,
+    clearcoat: isGlossy ? 0.55 : 0.08,
+    clearcoatRoughness: opts.surfaceKind === 'crystal' ? 0.12 : 0.24,
+    sheen: opts.surfaceKind === 'runeCloth' || opts.surfaceKind === 'fur' ? 0.45 : 0,
+    sheenRoughness: 0.55,
     emissive: new THREE.Color(opts.emissive ?? colorHex),
     emissiveIntensity: opts.emissiveIntensity ?? 0.08,
     transparent: opts.transparent ?? false,
@@ -1394,7 +1585,7 @@ function createSolidVisionPbrMaterial(
     side: opts.side ?? THREE.FrontSide,
     depthWrite: opts.depthWrite ?? !(opts.transparent ?? false),
     bumpMap: maps?.bump ?? null,
-    bumpScale: maps ? (opts.bumpScale ?? 0.045) : 0,
+    bumpScale: maps ? (opts.bumpScale ?? 0.055) : 0,
     roughnessMap: maps?.roughness ?? null,
   });
 
@@ -1404,6 +1595,8 @@ function createSolidVisionPbrMaterial(
     shader.uniforms.uHoloRimIntensity = uniforms.uHoloRimIntensity;
     shader.uniforms.uHoloGlitch = uniforms.uHoloGlitch;
     shader.uniforms.uHoloCharge = uniforms.uHoloCharge;
+    shader.uniforms.uHoloHoverGrid = uniforms.uHoloHoverGrid;
+    shader.uniforms.uHoloDeathCrack = uniforms.uHoloDeathCrack;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -1411,7 +1604,7 @@ function createSolidVisionPbrMaterial(
         `#include <common>
         uniform float uHoloTime;
         uniform float uHoloGlitch;
-        varying float vHoloWorldY;`
+        varying vec3 vHoloWorldPos;`
       )
       .replace(
         '#include <begin_vertex>',
@@ -1424,7 +1617,7 @@ function createSolidVisionPbrMaterial(
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
-        vHoloWorldY = (modelMatrix * vec4(transformed, 1.0)).y;`
+        vHoloWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -1436,22 +1629,33 @@ function createSolidVisionPbrMaterial(
         uniform float uHoloRimIntensity;
         uniform float uHoloGlitch;
         uniform float uHoloCharge;
-        varying float vHoloWorldY;`
+        uniform float uHoloHoverGrid;
+        uniform float uHoloDeathCrack;
+        varying vec3 vHoloWorldPos;`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         float holoNdv = clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0);
-        float holoFresnel = pow(1.0 - holoNdv, 3.1);
-        float holoScan = 0.90 + 0.10 * sin(vHoloWorldY * 68.0 - uHoloTime * 8.4);
-        float holoSweep = smoothstep(0.93, 1.0, sin(vHoloWorldY * 3.8 - uHoloTime * 2.6));
-        vec3 holoRimCol = mix(uHoloRimColor, vec3(1.0, 0.22, 0.34), clamp(uHoloGlitch * 0.85, 0.0, 0.85));
-        float chargeBoost = 1.0 + uHoloCharge * 0.72;
-        totalEmissiveRadiance += holoRimCol * (holoFresnel * uHoloRimIntensity * 0.44 * chargeBoost + holoSweep * (0.14 + uHoloCharge * 0.16) + uHoloGlitch * 0.36);
+        // Sharp anime contour rim + smooth fresnel aura
+        float holoFresnel = pow(1.0 - holoNdv, 2.8) + smoothstep(0.68, 0.92, 1.0 - holoNdv) * 0.35;
+        float holoScan = 0.91 + 0.09 * sin(vHoloWorldPos.y * 74.0 - uHoloTime * 8.4);
+        float holoSweep = smoothstep(0.92, 1.0, sin(vHoloWorldPos.y * 3.9 - uHoloTime * 2.8));
+        // Subtle Solid-Vision hover hex/diagonal hologram grid that fades in smoothly over 0.35s
+        float g1 = abs(fract((vHoloWorldPos.x + vHoloWorldPos.z) * 7.5 + vHoloWorldPos.y * 5.2) - 0.5);
+        float g2 = abs(fract((vHoloWorldPos.x - vHoloWorldPos.z) * 7.5 - vHoloWorldPos.y * 5.2) - 0.5);
+        float hoverGridLine = (1.0 - smoothstep(0.0, 0.055, min(g1, g2))) * uHoloHoverGrid;
+        // Luminous incandescent death fracture cracks during KO_FALL before shattering!
+        float crackWave = abs(sin(vHoloWorldPos.x * 16.0 + sin(vHoloWorldPos.y * 12.0)) * cos(vHoloWorldPos.z * 16.0 - vHoloWorldPos.y * 9.0));
+        float deathCrack = (1.0 - smoothstep(0.0, 0.11 + uHoloDeathCrack * 0.14, crackWave)) * uHoloDeathCrack;
+        vec3 holoRimCol = mix(uHoloRimColor, vec3(1.0, 0.24, 0.36), clamp(uHoloGlitch * 0.85, 0.0, 0.85));
+        float chargeBoost = 1.0 + uHoloCharge * 0.78;
+        totalEmissiveRadiance += holoRimCol * (holoFresnel * uHoloRimIntensity * 0.46 * chargeBoost + holoSweep * (0.14 + uHoloCharge * 0.18) + hoverGridLine * 0.42 + uHoloGlitch * 0.38);
+        totalEmissiveRadiance += vec3(1.0, 0.86, 0.48) * (deathCrack * 2.2);
         diffuseColor.rgb *= holoScan;`
       );
   };
-  mat.customProgramCacheKey = () => `solid_vision_pbr_holo_v4_${opts.surfaceKind ?? 'plain'}`;
+  mat.customProgramCacheKey = () => `solid_vision_pbr_holo_v5_${opts.surfaceKind ?? 'plain'}`;
   return mat;
 }
 
@@ -1478,26 +1682,47 @@ function buildArticulatedDragonWing(
   const armMesh = new THREE.Mesh(new THREE.TubeGeometry(armCurve, 12, 0.052, 6, false), boneMat);
   wing.add(armMesh);
 
-  // Wing elbow thumb claw
-  const thumbClaw = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.2, 5), clawMat);
-  thumbClaw.position.set(span * 0.46, height * 0.68, 0.02);
+  // Articulated wing elbow joint sphere + curved dual thumb talons
+  const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 8), boneMat);
+  elbowJoint.position.set(span * 0.46, height * 0.62, -0.06);
+  wing.add(elbowJoint);
+
+  const thumbClaw = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.24, 5), clawMat);
+  thumbClaw.position.set(span * 0.46, height * 0.72, 0.02);
   thumbClaw.rotation.z = -0.35;
   wing.add(thumbClaw);
 
-  // Radiating wing-finger ribs
+  const wingTipSpur = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.22, 5), clawMat);
+  wingTipSpur.position.set(span * 1.02, height * 0.98, -0.14);
+  wingTipSpur.rotation.z = -0.78;
+  wing.add(wingTipSpur);
+
+  // Radiating jointed wing-finger phalanges + terminal claws
   const ribTargets = [
-    new THREE.Vector3(span * 0.92, height * 0.34, -0.12),
-    new THREE.Vector3(span * 0.68, -height * 0.08, -0.08),
-    new THREE.Vector3(span * 0.38, -height * 0.3, -0.05),
+    new THREE.Vector3(span * 0.94, height * 0.34, -0.12),
+    new THREE.Vector3(span * 0.72, -height * 0.08, -0.08),
+    new THREE.Vector3(span * 0.44, -height * 0.28, -0.05),
+    new THREE.Vector3(span * 0.22, -height * 0.26, -0.03),
   ];
   const elbow = new THREE.Vector3(span * 0.46, height * 0.58, -0.06);
   for (const target of ribTargets) {
-    const ribCurve = new THREE.CatmullRomCurve3([elbow, target]);
-    const rib = new THREE.Mesh(new THREE.TubeGeometry(ribCurve, 6, 0.024, 5, false), boneMat);
+    const mid = elbow.clone().lerp(target, 0.54);
+    mid.z += 0.03;
+    const ribCurve = new THREE.CatmullRomCurve3([elbow, mid, target]);
+    const rib = new THREE.Mesh(new THREE.TubeGeometry(ribCurve, 8, 0.025, 6, false), boneMat);
     wing.add(rib);
+
+    const knuckle = new THREE.Mesh(new THREE.SphereGeometry(0.032, 6, 6), clawMat);
+    knuckle.position.copy(mid);
+    wing.add(knuckle);
+
+    const tipClaw = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.11, 4), clawMat);
+    tipClaw.position.copy(target);
+    tipClaw.rotation.z = -1.1;
+    wing.add(tipClaw);
   }
 
-  // Sculpted beveled wing membrane
+  // Sculpted beveled wing membrane (plus tiered individual sculpted 3D plumes when feathered!)
   const shape = new THREE.Shape();
   shape.moveTo(0, 0);
   shape.lineTo(span * 0.46, height * 0.62);
@@ -1528,12 +1753,29 @@ function buildArticulatedDragonWing(
   memMesh.position.z = -0.09;
   wing.add(memMesh);
 
+  if (feathered) {
+    // 2-tier overlapping sculpted 3D flight feathers fanning outward
+    for (let f = 0; f < 7; f++) {
+      const t = f / 6;
+      const fx = span * (0.24 + t * 0.72);
+      const fy = height * (-0.18 + t * 0.86);
+      const plume = new THREE.Mesh(
+        new THREE.ConeGeometry(0.058, 0.36 + t * 0.16, 4),
+        f % 2 === 0 ? clawMat : membraneMat
+      );
+      plume.scale.set(1.2, 1, 0.32);
+      plume.position.set(fx, fy - 0.12, -0.06);
+      plume.rotation.z = -0.55 - t * 0.52;
+      wing.add(plume);
+    }
+  }
+
   return wing;
 }
 
 /**
  * Helper: Builds a sculpted, menacing 3D Dragon Head facing +Z with cranium, angular snout,
- * glowing eyes, articulated hinged lower jaw with fangs, and swept-back horns/crests.
+ * multi-vertebrae segmented neck collar, blazing eyes, articulated lower jaw with 6 fangs & energy core, and twin horns.
  */
 function buildSculptedDragonHead(
   scale: number,
@@ -1546,69 +1788,114 @@ function buildSculptedDragonHead(
   const head = new THREE.Group();
   head.scale.setScalar(scale);
 
-  // Cranium / Brow ridge
+  // Segmented armored neck collar vertebrae directly behind cranium
+  for (let v = 0; v < 2; v++) {
+    const collar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14 + v * 0.02, 0.16 + v * 0.02, 0.14, 7),
+      v === 0 ? secondaryMat : primaryMat
+    );
+    collar.rotation.x = Math.PI * 0.44;
+    collar.position.set(0, -0.02 - v * 0.04, -0.22 - v * 0.14);
+    head.add(collar);
+    const spine = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.16, 4), hornMat);
+    spine.position.set(0, 0.14 - v * 0.02, -0.22 - v * 0.14);
+    spine.rotation.x = -0.52;
+    head.add(spine);
+  }
+
+  // Sculpted Cranium + Armored Brow Ridge Plates
   const skull = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.38), primaryMat);
   skull.position.set(0, 0.04, 0);
   head.add(skull);
 
-  // Tapered upper snout pointing +Z
-  const snout = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.46, 5), primaryMat);
+  const browPlate = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.07, 0.26), secondaryMat);
+  browPlate.position.set(0, 0.14, 0.09);
+  browPlate.rotation.x = 0.18;
+  head.add(browPlate);
+
+  // Tapered upper snout pointing +Z + upper jaw fangs
+  const snout = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.48, 5), primaryMat);
   snout.rotation.x = Math.PI * 0.5;
   snout.rotation.y = Math.PI * 0.2;
   snout.position.set(0, 0.03, 0.36);
   head.add(snout);
 
-  // Nose ridge crest
-  const noseHorn = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.16, 4), hornMat);
-  noseHorn.position.set(0, 0.15, 0.38);
+  for (const s of [-1, 1]) {
+    for (const zOff of [0.24, 0.38]) {
+      const upperFang = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.1, 4), hornMat);
+      upperFang.rotation.x = Math.PI;
+      upperFang.position.set(s * (zOff > 0.3 ? 0.065 : 0.1), -0.06, zOff);
+      head.add(upperFang);
+    }
+  }
+
+  // Nose ridge crest + forehead runic gem
+  const noseHorn = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.18, 4), hornMat);
+  noseHorn.position.set(0, 0.16, 0.38);
   noseHorn.rotation.x = -0.45;
   head.add(noseHorn);
 
-  // Blazing glowing dragon eyes (slanted fierce brow!)
+  const browGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.045, 0), eyeMat);
+  browGem.position.set(0, 0.17, 0.16);
+  head.add(browGem);
+
+  // Blazing glowing dragon eyes (slanted fierce brow + dark sockets!)
   for (const s of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), eyeMat);
-    eye.scale.set(0.75, 0.65, 1.35);
-    eye.position.set(s * 0.14, 0.08, 0.15);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 8), eyeMat);
+    eye.scale.set(0.75, 0.65, 1.38);
+    eye.position.set(s * 0.145, 0.08, 0.15);
     head.add(eye);
 
-    // Swept-back twin dragon crest horns
+    // Swept-back twin dragon crest horns + secondary temporal spike
     const hornCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(s * 0.12, 0.12, -0.06),
-      new THREE.Vector3(s * 0.22, 0.24, -0.28),
-      new THREE.Vector3(s * 0.28, 0.34, -0.54),
+      new THREE.Vector3(s * 0.23, 0.26, -0.28),
+      new THREE.Vector3(s * 0.3, 0.38, -0.58),
     ]);
-    const horn = new THREE.Mesh(new THREE.TubeGeometry(hornCurve, 8, 0.042, 5, false), hornMat);
+    const horn = new THREE.Mesh(new THREE.TubeGeometry(hornCurve, 9, 0.044, 6, false), hornMat);
     head.add(horn);
 
+    const sideHorn = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.24, 5), hornMat);
+    sideHorn.position.set(s * 0.2, 0.06, -0.18);
+    sideHorn.rotation.x = -Math.PI * 0.4;
+    sideHorn.rotation.z = s * -0.55;
+    head.add(sideHorn);
+
     // Lower cheek fin
-    const cheekFin = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.22, 4), secondaryMat);
+    const cheekFin = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.24, 4), secondaryMat);
     cheekFin.position.set(s * 0.17, -0.04, -0.14);
     cheekFin.rotation.x = -Math.PI * 0.42;
     cheekFin.rotation.z = s * -0.35;
     head.add(cheekFin);
   }
 
-  // Articulated Hinged Lower Jaw + White Fangs
+  // Articulated Hinged Lower Jaw + 4 White Fangs + Inner Throat Glow Core
   const jawGroup = new THREE.Group();
   jawGroup.position.set(0, -0.06, 0.08);
-  const jawMesh = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.09, 0.42), secondaryMat);
+  const jawMesh = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.09, 0.44), secondaryMat);
   jawMesh.position.set(0, -0.03, 0.2);
   jawGroup.add(jawMesh);
 
+  const throatCore = new THREE.Mesh(new THREE.SphereGeometry(0.072, 8, 8), eyeMat);
+  throatCore.position.set(0, 0.01, 0.16);
+  jawGroup.add(throatCore);
+
   for (const s of [-1, 1]) {
-    const fang = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.1, 4), hornMat);
-    fang.position.set(s * 0.08, 0.05, 0.34);
-    jawGroup.add(fang);
+    for (const zOff of [0.22, 0.35]) {
+      const fang = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.1, 4), hornMat);
+      fang.position.set(s * (zOff > 0.3 ? 0.075 : 0.095), 0.05, zOff);
+      jawGroup.add(fang);
+    }
   }
 
   if (doubleJaw) {
     // Slifer's iconic second thunder mouth underneath!
-    const lowerThunderJaw = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 0.36), primaryMat);
+    const lowerThunderJaw = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 0.38), primaryMat);
     lowerThunderJaw.position.set(0, -0.19, 0.16);
     lowerThunderJaw.rotation.x = 0.25;
     jawGroup.add(lowerThunderJaw);
 
-    const thunderCore = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), eyeMat);
+    const thunderCore = new THREE.Mesh(new THREE.SphereGeometry(0.092, 8, 8), eyeMat);
     thunderCore.position.set(0, -0.11, 0.22);
     jawGroup.add(thunderCore);
   }
@@ -1618,8 +1905,9 @@ function buildSculptedDragonHead(
 }
 
 /**
- * Builds a complete, volumetric, multi-part (15 to 38 meshes) Solid-Vision 3D Monster Sculpture
- * with PBR lighting + Fresnel holographic rim/scanlines and ZERO obscuring 2D card billboard.
+ * Builds a complete, volumetric, multi-part (25 to 56+ meshes) Solid-Vision 3D Monster Sculpture
+ * with PBR lighting, 512px procedural bump/roughness maps, Fresnel anime contour rim, hover grid,
+ * death fracture cracks, internal energy cores, multi-segment capes/chains, and elemental micro-particles.
  */
 export function buildBespoke3DHologramSculpture(
   card: CardDefinition,
@@ -1641,6 +1929,8 @@ export function buildBespoke3DHologramSculpture(
     uHoloRimIntensity: { value: 1.08 },
     uHoloGlitch: { value: baseGlitch },
     uHoloCharge: { value: 0 },
+    uHoloHoverGrid: { value: 0 },
+    uHoloDeathCrack: { value: 0 },
   };
 
   // Distinct HD PBR material tiers with high-contrast procedural bump/roughness maps (eliminates white blowout!)
@@ -2739,7 +3029,7 @@ export function buildBespoke3DHologramSculpture(
       bodyGroup.add(torso);
       parts.torsoMesh = torso;
 
-      // Fierce Horned Minotaur / Predator Head
+      // Fierce Horned Minotaur / Predator Head (with bespoke bronze nose ring & forward bull horns for Bœuf de Combat)
       const headGroup = new THREE.Group();
       headGroup.position.set(0, 1.66, 0.16);
       const headMesh = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.34, 0.42), primaryMat);
@@ -2747,14 +3037,23 @@ export function buildBespoke3DHologramSculpture(
       const snout = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.2, 0.26), secondaryMat);
       snout.position.set(0, -0.06, 0.26);
       headGroup.add(snout);
+      if (card.id === 'boeuf_combat') {
+        const noseRing = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.022, 8, 18), accentMat);
+        noseRing.position.set(0, -0.14, 0.41);
+        noseRing.rotation.x = 0.25;
+        headGroup.add(noseRing);
+      }
       for (const s of [-1, 1]) {
         const eye = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), eyeGlowMat);
         eye.position.set(s * 0.12, 0.06, 0.22);
         headGroup.add(eye);
-        const horn = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.46, 5), accentMat);
-        horn.position.set(s * 0.24, 0.22, 0.02);
-        horn.rotation.z = s * -0.62;
-        horn.rotation.x = 0.25;
+        const horn = new THREE.Mesh(
+          new THREE.ConeGeometry(card.id === 'boeuf_combat' ? 0.095 : 0.075, card.id === 'boeuf_combat' ? 0.58 : 0.46, 6),
+          accentMat
+        );
+        horn.position.set(s * 0.26, 0.22, 0.04);
+        horn.rotation.z = s * -0.68;
+        horn.rotation.x = card.id === 'boeuf_combat' ? 0.48 : 0.25;
         headGroup.add(horn);
       }
       bodyGroup.add(headGroup);
@@ -2783,6 +3082,166 @@ export function buildBespoke3DHologramSculpture(
       leftClawArm.add(lArmMesh);
       bodyGroup.add(leftClawArm);
       parts.rightArm = leftClawArm;
+      break;
+    }
+
+    // =========================================================================
+    // 12. ARMORED SCARAB INSECT (Insecte Mangeur d'Hommes — 6 legs, chitin shell, serrated mandibles)
+    // =========================================================================
+    case 'armored_scarab_insect': {
+      const torso = new THREE.Group();
+      torso.position.set(0, 0.78, 0);
+      const carapace = new THREE.Mesh(new THREE.SphereGeometry(0.58, 14, 12), primaryMat);
+      carapace.scale.set(1.05, 0.62, 1.38);
+      torso.add(carapace);
+
+      const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 1.15), accentMat);
+      ridge.position.set(0, 0.18, -0.05);
+      torso.add(ridge);
+
+      // 6 Articulated Insect Legs (3 per side)
+      for (const s of [-1, 1]) {
+        for (let l = -1; l <= 1; l++) {
+          const legGroup = new THREE.Group();
+          legGroup.position.set(s * 0.46, -0.08, l * 0.36);
+          const femur = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.035, 0.52, 6), secondaryMat);
+          femur.rotation.z = s * -0.75;
+          femur.position.set(s * 0.18, -0.14, 0);
+          legGroup.add(femur);
+          const claw = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.32, 5), accentMat);
+          claw.position.set(s * 0.36, -0.36, 0);
+          claw.rotation.z = Math.PI;
+          legGroup.add(claw);
+          torso.add(legGroup);
+        }
+      }
+      bodyGroup.add(torso);
+      parts.torsoMesh = torso;
+
+      // Insect Head + 4 Glowing Compound Eyes + Serrated Pincer Mandibles!
+      const headGroup = new THREE.Group();
+      headGroup.position.set(0, 0.86, 0.72);
+      const headCap = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), secondaryMat);
+      headGroup.add(headCap);
+      for (const s of [-1, 1]) {
+        const eyeMain = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), eyeGlowMat);
+        eyeMain.position.set(s * 0.14, 0.08, 0.18);
+        headGroup.add(eyeMain);
+        const eyeSub = new THREE.Mesh(new THREE.SphereGeometry(0.038, 6, 6), eyeGlowMat);
+        eyeSub.position.set(s * 0.21, 0.02, 0.12);
+        headGroup.add(eyeSub);
+
+        const pincerCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(s * 0.16, -0.04, 0.15),
+          new THREE.Vector3(s * 0.36, -0.06, 0.42),
+          new THREE.Vector3(s * 0.12, -0.04, 0.66),
+        ]);
+        const pincer = new THREE.Mesh(
+          new THREE.TubeGeometry(pincerCurve, 10, 0.055, 6, false),
+          accentMat
+        );
+        headGroup.add(pincer);
+      }
+      bodyGroup.add(headGroup);
+      parts.headGroup = headGroup;
+      parts.headBaseY = 0.86;
+      break;
+    }
+
+    // =========================================================================
+    // 13. CRYSTALLINE DRAGON EGG (Pierre Blanche de la Légende — Levitating Draconic Relic Egg)
+    // =========================================================================
+    case 'crystalline_dragon_egg': {
+      // Ornate Golden Egyptian Altar Pedestal
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.68, 0.34, 8), accentMat);
+      pedestal.position.set(0, 0.18, 0);
+      bodyGroup.add(pedestal);
+
+      // Levitating Faceted White-Crystal Dragon Egg Core
+      const torso = new THREE.Group();
+      torso.position.set(0, 1.24, 0);
+      const eggCore = new THREE.Mesh(new THREE.DodecahedronGeometry(0.56, 1), primaryMat);
+      eggCore.scale.set(0.88, 1.32, 0.88);
+      torso.add(eggCore);
+
+      // Inner Blue-Eyes Glowing Draconic Soul Core
+      const innerSoul = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), eyeGlowMat);
+      innerSoul.scale.set(0.85, 1.35, 0.85);
+      torso.add(innerSoul);
+
+      // 3 Interlocking Golden Runic Rings Embracing the Egg
+      for (let r = 0; r < 3; r++) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.72 + r * 0.08, 0.026, 8, 28), accentMat);
+        ring.rotation.x = (r * Math.PI) / 3;
+        ring.rotation.y = (r * Math.PI) / 4;
+        torso.add(ring);
+      }
+      bodyGroup.add(torso);
+      parts.torsoMesh = torso;
+      parts.headGroup = torso;
+      parts.headBaseY = 1.24;
+      break;
+    }
+
+    // =========================================================================
+    // 14. LUMINOUS TWIN ELVES (Elfe Gémeau / Soldat Gemini — Synchronized Dual Elven Warriors)
+    // =========================================================================
+    case 'luminous_twin_elves': {
+      const torso = new THREE.Group();
+      torso.position.set(0, 0.04, 0);
+      const extraHeads: THREE.Object3D[] = [];
+
+      for (const s of [-1, 1]) {
+        const elfGroup = new THREE.Group();
+        elfGroup.position.set(s * 0.42, 0, s * 0.08);
+        elfGroup.rotation.y = s * -0.18;
+
+        const robe = new THREE.Mesh(new THREE.ConeGeometry(0.28, 1.22, 10), s === -1 ? primaryMat : secondaryMat);
+        robe.position.y = 0.62;
+        elfGroup.add(robe);
+
+        const chestArmor = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.24), accentMat);
+        chestArmor.position.set(0, 1.12, 0.02);
+        elfGroup.add(chestArmor);
+
+        const elfHead = new THREE.Group();
+        elfHead.position.set(0, 1.48, 0.04);
+        const face = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 10), primaryMat);
+        elfHead.add(face);
+        const diadem = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.025, 6, 16), accentMat);
+        diadem.rotation.x = Math.PI / 2;
+        diadem.position.y = 0.06;
+        elfHead.add(diadem);
+        for (const es of [-1, 1]) {
+          const ear = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.18, 4), primaryMat);
+          ear.position.set(es * 0.18, 0.02, -0.02);
+          ear.rotation.z = es * -1.1;
+          elfHead.add(ear);
+          const eye = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), eyeGlowMat);
+          eye.position.set(es * 0.055, 0.01, 0.135);
+          elfHead.add(eye);
+        }
+        elfGroup.add(elfHead);
+        if (s === -1) {
+          parts.headGroup = elfHead;
+          parts.headBaseY = 1.48;
+        } else {
+          extraHeads.push(elfHead);
+        }
+
+        // Twin Elven Crystal rapiers
+        const blade = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.95, 5), eyeGlowMat);
+        blade.position.set(s * 0.28, 1.22, 0.28);
+        blade.rotation.x = 0.42;
+        blade.rotation.z = s * -0.25;
+        elfGroup.add(blade);
+
+        torso.add(elfGroup);
+      }
+
+      parts.extraHeadGroups = extraHeads;
+      bodyGroup.add(torso);
+      parts.torsoMesh = torso;
       break;
     }
   }
@@ -2954,6 +3413,174 @@ export function buildBespoke3DHologramSculpture(
     }
   }
 
+  // =========================================================================
+  // HYPER-DETAIL ANATOMICAL & ARMOR ENRICHMENT LAYER (ALL MONSTERS + BOSSES!)
+  // =========================================================================
+
+  // 1. Pulsating Internal Thorax Energy Core + Golden Bezel Setting
+  if (blueprint.morphology !== 'fluffy_kuriboh' && blueprint.morphology !== 'clockwork_time_wizard') {
+    const coreGroup = new THREE.Group();
+    coreGroup.position.set(0, 1.18, 0.32);
+    const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.028, 8, 18), accentMat);
+    coreGroup.add(bezel);
+    const innerGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 1), eyeGlowMat);
+    innerGem.scale.set(0.85, 1.15, 0.65);
+    coreGroup.add(innerGem);
+    bodyGroup.add(coreGroup);
+    parts.energyCoreMesh = innerGem;
+  }
+
+  // 2. Multi-Layer Sculpted Shoulder Pauldrons, Runic Trim & Articulated Hand Claws/Fingers
+  const isArmoredArchetype =
+    blueprint.morphology === 'dual_blade_paladin' ||
+    blueprint.morphology === 'arcane_dark_magician' ||
+    blueprint.morphology === 'colossus_tormentor' ||
+    blueprint.morphology === 'forbidden_exodia_titan' ||
+    blueprint.morphology === 'cyber_psionic_android' ||
+    blueprint.morphology === 'fiend_archdemon' ||
+    isBossTier;
+
+  if (isArmoredArchetype && blueprint.morphology !== 'fluffy_kuriboh') {
+    for (const side of [-1, 1]) {
+      const pauldron = new THREE.Group();
+      pauldron.position.set(side * 0.56, 1.48, 0.02);
+      pauldron.rotation.z = side * -0.26;
+      // 3 stacked beveled armor plates
+      for (let tier = 0; tier < 3; tier++) {
+        const plate = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28 - tier * 0.045, 0.065, 0.34 - tier * 0.04),
+          tier === 1 ? accentMat : secondaryMat
+        );
+        plate.position.set(side * tier * 0.035, tier * 0.055, 0);
+        plate.rotation.z = side * (-0.12 - tier * 0.08);
+        pauldron.add(plate);
+      }
+      // Inset shoulder gem + directional shoulder spike
+      const shoulderGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), eyeGlowMat);
+      shoulderGem.position.set(side * 0.08, 0.14, 0.14);
+      pauldron.add(shoulderGem);
+      if (isBossTier) {
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.28, 5), accentMat);
+        spike.position.set(side * 0.14, 0.24, -0.02);
+        spike.rotation.z = side * -0.45;
+        pauldron.add(spike);
+      }
+      bodyGroup.add(pauldron);
+    }
+  }
+
+  // Articulated 3-finger claws/gauntlets attached to leftArm & rightArm when present
+  const attachClawHand = (armObj: THREE.Object3D | undefined, side: number) => {
+    if (!armObj) return;
+    const handGroup = new THREE.Group();
+    handGroup.position.set(side * 0.04, -0.42, 0.14);
+    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.022, 6, 14), accentMat);
+    cuff.rotation.x = Math.PI / 2;
+    handGroup.add(cuff);
+    for (let f = -1; f <= 1; f++) {
+      const phalanx = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.014, 0.11, 5), secondaryMat);
+      phalanx.position.set(f * 0.042, -0.07, 0.03);
+      phalanx.rotation.x = 0.28;
+      handGroup.add(phalanx);
+      const talon = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.095, 4), accentMat);
+      talon.position.set(f * 0.042, -0.14, 0.07);
+      talon.rotation.x = Math.PI * 0.72;
+      handGroup.add(talon);
+    }
+    armObj.add(handGroup);
+  };
+  attachClawHand(parts.leftArm, -1);
+  attachClawHand(parts.rightArm, 1);
+
+  // 3. Multi-Segment Fluid Cape / Arcane Ribbons / Chains on Humanoid Mages, Paladins, Fiends & Exodia
+  if (
+    !parts.capeSegments &&
+    (blueprint.morphology === 'arcane_dark_magician' ||
+      blueprint.morphology === 'dual_blade_paladin' ||
+      blueprint.morphology === 'fiend_archdemon' ||
+      blueprint.morphology === 'forbidden_exodia_titan')
+  ) {
+    const capeSegments: THREE.Object3D[] = [];
+    let capeParent: THREE.Object3D = bodyGroup;
+    const isChains = blueprint.morphology === 'forbidden_exodia_titan';
+    for (let s = 0; s < 4; s++) {
+      const seg = new THREE.Group();
+      if (s === 0) {
+        seg.position.set(0, 1.44, -0.34);
+      } else {
+        seg.position.set(0, -0.26, -0.06);
+      }
+      if (isChains) {
+        for (const side of [-1, 1]) {
+          const link = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.024, 6, 12), accentMat);
+          link.position.set(side * 0.52, -0.1, 0.12);
+          link.rotation.y = s % 2 === 0 ? 0 : Math.PI / 2;
+          seg.add(link);
+        }
+      } else {
+        const width = 0.56 + s * 0.11;
+        const cloth = new THREE.Mesh(
+          new THREE.BoxGeometry(width, 0.28, 0.042),
+          s === 3 ? accentMat : secondaryMat
+        );
+        cloth.position.set(0, -0.13, -0.02);
+        seg.add(cloth);
+      }
+      capeParent.add(seg);
+      capeSegments.push(seg);
+      capeParent = seg;
+    }
+    parts.capeSegments = capeSegments;
+  }
+
+  // 4. Elemental Micro-Particles Floating Around Body (Embers / Frost / Runes / Sparks)
+  const floatingParticles: NonNullable<ArticulatedHoloParts['floatingParticles']> = [];
+  const particleCount = isBossTier ? 12 : 7;
+  const pAttr = card.attribute;
+  const pColor =
+    pAttr === 'FEU'
+      ? '#fb923c'
+      : pAttr === 'EAU'
+        ? '#38bdf8'
+        : pAttr === 'VENT'
+          ? '#34d399'
+          : pAttr === 'TÉNÈBRES'
+            ? '#c084fc'
+            : pAttr === 'TERRE'
+              ? '#fbbf24'
+              : palette.glow;
+  const microMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(pColor),
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const microGeo =
+    pAttr === 'EAU'
+      ? new THREE.OctahedronGeometry(0.036, 0)
+      : pAttr === 'LUMIÈRE' || pAttr === 'DIVIN'
+        ? new THREE.RingGeometry(0.022, 0.044, 6)
+        : new THREE.TetrahedronGeometry(0.034, 0);
+
+  for (let i = 0; i < particleCount; i++) {
+    const mesh = new THREE.Mesh(microGeo, microMat);
+    const baseAngle = (i / particleCount) * Math.PI * 2;
+    const radius = (isBossTier ? 0.82 : 0.66) + (i % 3) * 0.18;
+    const baseY = 0.45 + ((i * 0.37) % 1.45);
+    mesh.position.set(Math.cos(baseAngle) * radius, baseY, Math.sin(baseAngle) * radius);
+    bodyGroup.add(mesh);
+    floatingParticles.push({
+      mesh,
+      baseAngle,
+      radius,
+      baseY,
+      speed: 0.55 + (i % 4) * 0.24,
+      bobAmp: 0.14 + (i % 3) * 0.06,
+    });
+  }
+  parts.floatingParticles = floatingParticles;
+
   // Active 3D Hexagonal Solid-Vision Defense Buckler (visible in DEF stance & vibrates on GUARD_IMPACT)
   const defenseShield = new THREE.Group();
   defenseShield.position.set(0, 1.12, 0.92);
@@ -3105,9 +3732,37 @@ export function animateBespoke3DHologram(
         }
       : elapsedOrCtx;
 
-  const pose = computeHoloAnimPose(ctx, blueprint);
+  const targetPose = computeHoloAnimPose(ctx, blueprint);
   const elapsed = ctx.elapsed;
-  const phase = elapsed * blueprint.breathingRate + ctx.zoneIndex * 1.1;
+  const rawDt =
+    ctx.dt !== undefined
+      ? ctx.dt
+      : parts.lastAnimElapsed !== undefined
+        ? elapsed - parts.lastAnimElapsed
+        : 0.016;
+  const dt = Math.max(0.001, Math.min(0.08, rawDt));
+  parts.lastAnimElapsed = elapsed;
+
+  // Smooth organic 0.35s pose transition with soft inertia on hover/inspect/idle/defense/taunt!
+  // Time-keyframed combat/entrance/KO curves track tightly (0.12s) while still blending cleanly without snaps.
+  const isKeyframedBurst =
+    ctx.state === 'ENTERING' ||
+    ctx.state === 'ATTACK_CHOREOGRAPHY' ||
+    ctx.state === 'GUARD_IMPACT' ||
+    ctx.state === 'KO_FALL';
+  const transitionSeconds = isKeyframedBurst ? 0.11 : 0.35;
+
+  const pose = parts.smoothedPose
+    ? blendHoloPose(parts.smoothedPose, targetPose, dt, transitionSeconds)
+    : { ...targetPose };
+  parts.smoothedPose = pose;
+
+  // Continuous integrated phase/angle accumulators — ZERO teleportation on hover speed changes!
+  parts.orbitAngle = (parts.orbitAngle ?? ctx.zoneIndex * 0.7) + dt * 0.95 * pose.orbitSpeed;
+  parts.haloAngle = (parts.haloAngle ?? ctx.zoneIndex * 0.5) + dt * 0.9 * pose.orbitSpeed;
+  parts.tailPhase =
+    (parts.tailPhase ?? ctx.zoneIndex * 1.1) + dt * blueprint.breathingRate * pose.tailWaveFreq;
+  const phase = parts.tailPhase;
 
   // Apply root bodyGroup entrance, lean, and KO collapse cleanly without touching base facing angle
   if (parts.bodyGroup) {
@@ -3120,6 +3775,12 @@ export function animateBespoke3DHologram(
   if (parts.torsoMesh) {
     const s = pose.torsoBreathScale;
     parts.torsoMesh.scale.set(s, 1 + (s - 1) * 0.8, s);
+  }
+
+  if (parts.energyCoreMesh) {
+    const corePulse = 1 + Math.sin(elapsed * 4.5 + ctx.zoneIndex) * 0.14 + pose.chargeGlow * 0.35;
+    parts.energyCoreMesh.scale.set(0.85 * corePulse, 1.15 * corePulse, 0.65 * corePulse);
+    parts.energyCoreMesh.rotation.y = parts.orbitAngle * 1.4;
   }
 
   if (parts.headGroup && parts.headBaseY !== undefined) {
@@ -3143,10 +3804,7 @@ export function animateBespoke3DHologram(
   if (parts.extraJaws) {
     parts.extraJaws.forEach((j, idx) => {
       const altBreath = Math.sin(phase + (idx + 1) * 1.4);
-      j.rotation.x =
-        ctx.state === 'ATTACK_CHOREOGRAPHY' || ctx.state === 'READY_TAUNT'
-          ? pose.jawOpen * 0.95
-          : Math.max(0, altBreath) * 0.22;
+      j.rotation.x = pose.jawOpen * 0.85 + Math.max(0, altBreath) * 0.12;
     });
   }
 
@@ -3182,30 +3840,54 @@ export function animateBespoke3DHologram(
   }
 
   if (parts.tailOrCape) {
-    parts.tailOrCape.rotation.y = Math.sin(phase * 0.85 * pose.tailWaveFreq) * pose.tailWaveAmp;
-    parts.tailOrCape.rotation.x = Math.cos(phase * 0.65 * pose.tailWaveFreq) * (pose.tailWaveAmp * 0.45);
+    parts.tailOrCape.rotation.y = Math.sin(phase * 0.85) * pose.tailWaveAmp;
+    parts.tailOrCape.rotation.x = Math.cos(phase * 0.65) * (pose.tailWaveAmp * 0.45);
   }
 
   if (parts.tailSegments && parts.tailSegments.length > 0) {
     for (let i = 0; i < parts.tailSegments.length; i++) {
       const seg = parts.tailSegments[i];
-      const wavePhase = phase * 1.15 * pose.tailWaveFreq - i * 0.72;
+      const wavePhase = phase * 1.15 - i * 0.72;
       seg.rotation.y = Math.sin(wavePhase) * pose.tailWaveAmp * (0.85 + i * 0.25);
       seg.rotation.x = Math.cos(wavePhase * 0.7) * pose.tailWaveAmp * 0.3;
     }
   }
 
+  if (parts.capeSegments && parts.capeSegments.length > 0) {
+    for (let i = 0; i < parts.capeSegments.length; i++) {
+      const seg = parts.capeSegments[i];
+      const wavePhase = phase * 0.95 - i * 0.68;
+      seg.rotation.x = 0.14 + Math.sin(wavePhase) * pose.tailWaveAmp * (0.9 + i * 0.22);
+      seg.rotation.z = Math.cos(wavePhase * 0.7) * pose.tailWaveAmp * 0.24;
+    }
+  }
+
+  if (parts.floatingParticles && parts.floatingParticles.length > 0) {
+    for (let i = 0; i < parts.floatingParticles.length; i++) {
+      const fp = parts.floatingParticles[i];
+      const angle = fp.baseAngle + parts.orbitAngle * fp.speed * 0.65;
+      const r = fp.radius * (1 + pose.hoverGridIntensity * 0.12);
+      fp.mesh.position.set(
+        Math.cos(angle) * r,
+        fp.baseY + Math.sin(elapsed * 2.4 * fp.speed + i) * fp.bobAmp,
+        Math.sin(angle) * r
+      );
+      fp.mesh.rotation.y = angle * 1.6;
+      fp.mesh.rotation.x = elapsed * 1.4 + i;
+    }
+  }
+
   if (parts.haloRing) {
-    parts.haloRing.rotation.z = elapsed * (0.9 * pose.orbitSpeed);
+    parts.haloRing.rotation.z = parts.haloAngle;
   }
 
   if (parts.secondaryHaloRing) {
-    parts.secondaryHaloRing.rotation.z = -elapsed * (0.65 * pose.orbitSpeed);
-    parts.secondaryHaloRing.rotation.y = Math.sin(elapsed * 0.75) * 0.24;
+    parts.secondaryHaloRing.rotation.z = -parts.haloAngle * 0.72;
+    parts.secondaryHaloRing.rotation.y = Math.sin(parts.haloAngle * 0.85) * 0.24;
   }
 
   if (parts.orbitGroup) {
-    parts.orbitGroup.rotation.y = elapsed * (0.95 * pose.orbitSpeed);
+    parts.orbitGroup.rotation.y = parts.orbitAngle;
     parts.orbitGroup.position.y = 1.18 + Math.sin(phase * 0.9) * 0.08;
   }
 
@@ -3218,12 +3900,12 @@ export function animateBespoke3DHologram(
         1.12 + Math.cos(elapsed * 64) * vib * 0.09,
         0.92 - vib * 0.12
       );
-      parts.defenseShield.rotation.z = elapsed * (0.55 + vib * 4.2);
-      const pulseScale = 1 + Math.sin(elapsed * 4.2) * 0.03 + vib * 0.16;
-      parts.defenseShield.scale.setScalar(pulseScale);
+      parts.defenseShield.rotation.z = parts.haloAngle * 0.62 + vib * 0.6;
+      const pulseScale = pose.shieldScale * (1 + Math.sin(elapsed * 4.2) * 0.03 + vib * 0.16);
+      parts.defenseShield.scale.setScalar(Math.max(0.01, pulseScale));
       if (parts.defenseShieldMat) {
         parts.defenseShieldMat.emissiveIntensity = 0.95 + vib * 2.4;
-        parts.defenseShieldMat.opacity = 0.42 + vib * 0.36;
+        parts.defenseShieldMat.opacity = pose.shieldScale * (0.42 + vib * 0.36);
       }
     }
   }
@@ -3234,12 +3916,14 @@ export function animateBespoke3DHologram(
 
   parts.uniforms.uHoloRimIntensity.value = pose.rimIntensity;
   parts.uniforms.uHoloCharge.value = pose.chargeGlow;
+  parts.uniforms.uHoloHoverGrid.value = pose.hoverGridIntensity;
+  parts.uniforms.uHoloDeathCrack.value = pose.deathCrackIntensity;
   if (pose.glitchSpike > 0) {
     parts.uniforms.uHoloGlitch.value = Math.max(parts.uniforms.uHoloGlitch.value, pose.glitchSpike);
   }
 
   if (parts.clockHands && parts.clockHands.length >= 2) {
-    parts.clockHands[0].rotation.z = -elapsed * (1.4 * pose.orbitSpeed);
-    parts.clockHands[1].rotation.z = -elapsed * (0.35 * pose.orbitSpeed);
+    parts.clockHands[0].rotation.z = -parts.haloAngle * 1.5;
+    parts.clockHands[1].rotation.z = -parts.haloAngle * 0.38;
   }
 }

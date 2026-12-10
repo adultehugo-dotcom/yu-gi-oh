@@ -9,9 +9,12 @@ import {
   Layers,
   Minus,
   Plus,
+  RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import { ALL_CARDS, DECK_PRESETS, getCard } from '../game/cardDatabase';
 import {
@@ -54,6 +57,8 @@ export function CollectionDeckView({
   const [rarityFilter, setRarityFilter] = useState<string>('ALL');
   const [fanOnly, setFanOnly] = useState(false);
   const [ownedOnly, setOwnedOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'ATK_DESC' | 'DEF_DESC' | 'LEVEL_DESC' | 'RARITY_DESC' | 'OWNED_DESC'>('ATK_DESC');
+  const [visibleLimit, setVisibleLimit] = useState(20);
 
   const [selectedCard, setSelectedCard] = useState<CardDefinition>(getCard('dragon_blanc_yeux_bleus'));
   const [hoveredCard, setHoveredCard] = useState<CardDefinition | null>(null);
@@ -104,10 +109,21 @@ export function CollectionDeckView({
         return false;
       }
       return true;
-    }).sort((a, b) => (b.atk ?? 0) - (a.atk ?? 0));
-  }, [search, categoryFilter, attrFilter, levelFilter, eraFilter, rarityFilter, fanOnly, ownedOnly, profile.collection]);
+    }).sort((a, b) => {
+      if (sortBy === 'DEF_DESC') return (b.def ?? 0) - (a.def ?? 0);
+      if (sortBy === 'LEVEL_DESC') return (b.level ?? b.rank ?? 0) - (a.level ?? a.rank ?? 0);
+      if (sortBy === 'RARITY_DESC') {
+        const order: Record<CardRarity, number> = { FAN: 6, SHR: 5, UR: 4, SR: 3, R: 2, N: 1 };
+        return (order[b.rarity] ?? 0) - (order[a.rarity] ?? 0) || (b.atk ?? 0) - (a.atk ?? 0);
+      }
+      if (sortBy === 'OWNED_DESC') {
+        return (profile.collection[b.id] ?? 0) - (profile.collection[a.id] ?? 0) || (b.atk ?? 0) - (a.atk ?? 0);
+      }
+      return (b.atk ?? 0) - (a.atk ?? 0);
+    });
+  }, [search, categoryFilter, attrFilter, levelFilter, eraFilter, rarityFilter, fanOnly, ownedOnly, sortBy, profile.collection]);
 
-  // Deck Analytics: Level Curve & Type Ratio
+  // Deck Analytics: Level Curve, Type Ratio & Tactical Health Score (/100)
   const deckStats = useMemo(() => {
     let monsters = 0;
     let spells = 0;
@@ -128,7 +144,20 @@ export function CollectionDeckView({
       }
     }
     const maxBar = Math.max(1, curve.lv1_4, curve.lv5_6, curve.lv7_8, curve.lv9_plus);
-    return { monsters, spells, traps, curve, maxBar };
+    const total = profile.activeDeck.length;
+    const sizeScore = total >= 20 && total <= 40 ? (total >= 26 && total <= 34 ? 35 : 28) : 10;
+    const lowLvScore = Math.min(35, Math.round((Math.min(curve.lv1_4, 10) / 10) * 35));
+    const supportCount = spells + traps;
+    const supportScore = Math.min(30, Math.round((Math.min(supportCount, 8) / 8) * 30));
+    const healthScore = Math.min(100, sizeScore + lowLvScore + supportScore);
+    const healthLabel =
+      healthScore >= 85
+        ? 'Équilibre Champion Battle City'
+        : healthScore >= 68
+          ? 'Deck Compétitif Solide'
+          : 'Renforcez les Monstres Nv 1-4 & Magies';
+
+    return { monsters, spells, traps, curve, maxBar, healthScore, healthLabel };
   }, [profile.activeDeck]);
 
   const addToDeck = (card: CardDefinition) => {
@@ -214,6 +243,62 @@ export function CollectionDeckView({
     window.setTimeout(() => setForgePulse(false), 620);
   };
 
+  const handleAutoCompleteTo30 = () => {
+    const targetSize = 30;
+    if (profile.activeDeck.length >= targetSize) {
+      setCodeMessage('Votre Deck Principal comporte déjà 30 cartes ou plus !');
+      return;
+    }
+    const nextMain = [...profile.activeDeck];
+    const counts: Record<string, number> = { ...mainDeckCounts };
+    const candidates = ALL_CARDS.filter(
+      (c) => !EXTRA_CATEGORIES.includes(c.category) && (profile.collection[c.id] ?? 0) > (counts[c.id] ?? 0)
+    ).sort((a, b) => {
+      const scoreCard = (card: CardDefinition) => {
+        if (card.category === 'SPELL' || card.category === 'TRAP') return 2250;
+        const lv = card.level ?? 4;
+        if (lv <= 4) return (card.atk ?? 1200) + 700;
+        return (card.atk ?? 2000) - 100;
+      };
+      return scoreCard(b) - scoreCard(a);
+    });
+
+    for (const card of candidates) {
+      if (nextMain.length >= targetSize) break;
+      const owned = profile.collection[card.id] ?? 0;
+      while (
+        nextMain.length < targetSize &&
+        (counts[card.id] ?? 0) < owned &&
+        (counts[card.id] ?? 0) < 3
+      ) {
+        nextMain.push(card.id);
+        counts[card.id] = (counts[card.id] ?? 0) + 1;
+      }
+    }
+
+    soundEngine.playHoloSummon(7, false);
+    const next: PlayerProfile = {
+      ...profile,
+      activeDeck: nextMain,
+    };
+    saveProfile(next);
+    onUpdateProfile(next);
+    setCodeMessage(`Deck optimisé et complété à ${nextMain.length} cartes !`);
+  };
+
+  const handleResetFilters = () => {
+    soundEngine.playMechanicalClick(0.95);
+    setSearch('');
+    setCategoryFilter('ALL');
+    setAttrFilter('ALL');
+    setLevelFilter('ALL');
+    setEraFilter('ALL');
+    setRarityFilter('ALL');
+    setFanOnly(false);
+    setOwnedOnly(false);
+    setSortBy('ATK_DESC');
+  };
+
   const selectedOwned = profile.collection[selectedCard.id] ?? 0;
   const selectedIsExtra = EXTRA_CATEGORIES.includes(selectedCard.category);
   const selectedInDeck = selectedIsExtra
@@ -237,7 +322,18 @@ export function CollectionDeckView({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <motion.button
+            type="button"
+            data-testid="deck-auto-complete-btn"
+            whileHover={{ scale: 1.04, y: -1 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={handleAutoCompleteTo30}
+            className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 font-display text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Wand2 className="w-4 h-4" />
+            Optimiser à 30 Cartes
+          </motion.button>
           <motion.button
             type="button"
             whileHover={{ scale: 1.04, y: -1 }}
@@ -431,6 +527,24 @@ export function CollectionDeckView({
               ))}
             </select>
 
+            <select
+              aria-label="Trier les cartes"
+              data-testid="deck-sort-select"
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(
+                  e.target.value as 'ATK_DESC' | 'DEF_DESC' | 'LEVEL_DESC' | 'RARITY_DESC' | 'OWNED_DESC'
+                )
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-[#080d19] border border-cyan-500/45 text-xs font-display text-cyan-200"
+            >
+              <option value="ATK_DESC">Tri : ATK Décroissant</option>
+              <option value="DEF_DESC">Tri : DEF Décroissant</option>
+              <option value="LEVEL_DESC">Tri : Niveau / Rang</option>
+              <option value="RARITY_DESC">Tri : Rareté (FAN/SHR)</option>
+              <option value="OWNED_DESC">Tri : Exemplaires Possédés</option>
+            </select>
+
             <button
               type="button"
               data-testid="filter-fancard-btn"
@@ -458,6 +572,16 @@ export function CollectionDeckView({
               Possédées
             </label>
 
+            <button
+              type="button"
+              data-testid="deck-reset-filters-btn"
+              onClick={handleResetFilters}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-display text-slate-300 flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Réinitialiser
+            </button>
+
             <span className="ml-auto text-[11px] font-mono-num text-slate-400">
               {filteredCards.length} / {ALL_CARDS.length} cartes
             </span>
@@ -465,7 +589,7 @@ export function CollectionDeckView({
 
           {/* Animated Cards Catalog Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
-            {filteredCards.map((card, idx) => {
+            {filteredCards.slice(0, visibleLimit).map((card, idx) => {
               const owned = profile.collection[card.id] ?? 0;
               const isExtra = EXTRA_CATEGORIES.includes(card.category);
               const inDeck = isExtra
@@ -526,12 +650,50 @@ export function CollectionDeckView({
               );
             })}
           </div>
+
+          {filteredCards.length > visibleLimit && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                data-testid="deck-load-more-btn"
+                onClick={() => {
+                  soundEngine.playMechanicalClick(1.05);
+                  setVisibleLimit((prev) => prev + 30);
+                }}
+                className="px-4 py-2 rounded-lg bg-[#0d162b] hover:bg-[#142242] border border-cyan-500/45 text-cyan-200 font-display text-xs font-bold cursor-pointer"
+              >
+                Afficher +30 cartes ({Math.min(visibleLimit, filteredCards.length)} / {filteredCards.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playMechanicalClick(1.1);
+                  setVisibleLimit(filteredCards.length);
+                }}
+                className="px-4 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-200 font-display text-xs font-bold cursor-pointer"
+              >
+                Tout afficher ({filteredCards.length})
+              </button>
+            </div>
+          )}
         </section>
 
         {/* RIGHT SIDEBAR: Animated Inspector, Forge, Level Curve & Deck Code */}
         <aside className="flex flex-col gap-4">
-          {/* Card Inspector & Holographic Forge */}
+          {/* Card Inspector & Holographic Forge (Modif #15) */}
           <div className="relative millennium-frame rounded-xl p-4 flex flex-col items-center gap-3 overflow-hidden">
+            {/* Sacred Geometry Holographic Ring Behind Inspected Card */}
+            <svg
+              viewBox="0 0 240 240"
+              className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 w-56 h-56 opacity-25 animate-astrolabe-slow"
+              aria-hidden="true"
+            >
+              <circle cx="120" cy="120" r="108" fill="none" stroke="#22d3ee" strokeWidth="1.2" strokeDasharray="6 6" />
+              <circle cx="120" cy="120" r="88" fill="none" stroke="#facc15" strokeWidth="1" />
+              <polygon points="120,16 210,172 30,172" fill="none" stroke="#eab308" strokeWidth="1" strokeOpacity="0.65" />
+              <polygon points="120,224 210,68 30,68" fill="none" stroke="#22d3ee" strokeWidth="1" strokeOpacity="0.65" />
+            </svg>
+
             {forgePulse && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-30">
                 <div className="w-36 h-36 rounded-full border-4 border-cyan-300 animate-shockwave" />
@@ -545,11 +707,16 @@ export function CollectionDeckView({
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.96 }}
                 transition={{ duration: 0.16 }}
-                className="flex flex-col items-center gap-3 w-full"
+                className="relative z-10 flex flex-col items-center gap-3 w-full"
               >
                 <div className="animate-levitate-gentle">
                   <CardVisual card={previewCard} size="lg" />
                 </div>
+                {previewCard.isFanCard && (
+                  <div className="px-2.5 py-1 rounded-md bg-emerald-950/90 border border-emerald-400/70 text-[10px] font-display font-bold text-emerald-200 tracking-wide uppercase text-center">
+                    SOURCE INTERNET · {previewCard.fanCreator ?? 'COMMUNAUTÉ YU-GI-OH! FANON'}
+                  </div>
+                )}
                 <div className="w-full text-xs text-slate-300 text-center italic">
                   « {previewCard.loreText} »
                 </div>
@@ -595,7 +762,7 @@ export function CollectionDeckView({
             </div>
           </div>
 
-          {/* Deck Level Curve & Composition Analytics */}
+          {/* Deck Level Curve & Composition Analytics (Modif #14) */}
           <div className="kaiba-panel rounded-xl p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-sm font-bold text-amber-300 flex items-center gap-1.5">
@@ -605,6 +772,77 @@ export function CollectionDeckView({
               <span className="font-mono-num text-xs text-cyan-300">
                 {profile.activeDeck.length}M / {profile.extraDeck.length}E
               </span>
+            </div>
+
+            {/* Tactical Deck Health & Balance Score (/100) */}
+            <div
+              data-testid="deck-health-score"
+              className="p-2.5 rounded-lg bg-[#080e1c] border border-cyan-500/35 flex flex-col gap-1.5"
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-display font-bold text-cyan-200 flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
+                  Score d’Équilibre Tactique
+                </span>
+                <span
+                  className={`font-mono-num font-black text-xs px-2 py-0.5 rounded ${
+                    deckStats.healthScore >= 80
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50'
+                      : deckStats.healthScore >= 65
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-400/50'
+                        : 'bg-rose-500/20 text-rose-300 border border-rose-400/50'
+                  }`}
+                >
+                  {deckStats.healthScore}/100
+                </span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    deckStats.healthScore >= 80
+                      ? 'bg-gradient-to-r from-emerald-400 to-cyan-300'
+                      : deckStats.healthScore >= 65
+                        ? 'bg-gradient-to-r from-amber-400 to-yellow-300'
+                        : 'bg-gradient-to-r from-rose-500 to-orange-400'
+                  }`}
+                  style={{ width: `${deckStats.healthScore}%` }}
+                />
+              </div>
+              <span className="text-[10px] text-slate-400">{deckStats.healthLabel}</span>
+            </div>
+
+            {/* 4-Stage Visual Deck Capacity Stepper */}
+            <div className="grid grid-cols-4 gap-1.5 text-center text-[9.5px] font-display font-bold">
+              <div
+                className={`py-1 rounded border ${
+                  profile.activeDeck.length >= 20
+                    ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-200'
+                    : 'bg-rose-950/60 border-rose-400/70 text-rose-200'
+                }`}
+              >
+                20 MIN
+              </div>
+              <div
+                className={`py-1 rounded border ${
+                  profile.activeDeck.length >= 26 && profile.activeDeck.length <= 32
+                    ? 'bg-cyan-950/60 border-cyan-400/70 text-cyan-200'
+                    : 'bg-slate-900/70 border-slate-800 text-slate-400'
+                }`}
+              >
+                30 OPTIMAL
+              </div>
+              <div
+                className={`py-1 rounded border ${
+                  profile.activeDeck.length <= 40
+                    ? 'bg-amber-950/50 border-amber-400/60 text-amber-200'
+                    : 'bg-rose-950/60 border-rose-400/70 text-rose-200'
+                }`}
+              >
+                40 MAX
+              </div>
+              <div className="py-1 rounded border bg-indigo-950/60 border-indigo-400/60 text-indigo-200 font-mono-num">
+                EXTRA {profile.extraDeck.length}/10
+              </div>
             </div>
 
             {/* Type Ratios */}

@@ -7,50 +7,56 @@ interface CardArtworkProps {
   className?: string;
 }
 
+// Direct CDN URLs for 2D <img> rendering so we never flood the Cloud Run reverse proxy with 160+ image requests at once
+const FANCARD_DIRECT_CDN_MAP: Record<string, string> = {
+  fan_chronos_dragon: 'https://images.ygoprodeck.com/images/cards_cropped/34408491.jpg',
+  fan_pharaoh_shadow: 'https://images.ygoprodeck.com/images/cards_cropped/21208154.jpg',
+  fan_cyber_valkyrie: 'https://images.ygoprodeck.com/images/cards_cropped/77625948.jpg',
+  fan_kuriboh_emperor: 'https://images.ygoprodeck.com/images/cards_cropped/10000030.jpg',
+  fan_exodia_necros_prime: 'https://images.ygoprodeck.com/images/cards_cropped/13893596.jpg',
+  fan_crimson_nova_wyvern: 'https://images.ygoprodeck.com/images/cards_cropped/19959742.jpg',
+  fan_astral_knight: 'https://images.ygoprodeck.com/images/cards_cropped/97268402.jpg',
+  fan_eclipse_leviathan: 'https://images.ygoprodeck.com/images/cards_cropped/10000040.jpg',
+  fan_sanctuary_eternity: 'https://images.ygoprodeck.com/images/cards_cropped/48130397.jpg',
+  fan_mirror_of_destiny: 'https://images.ygoprodeck.com/images/cards_cropped/64631466.jpg',
+};
+
 export function CardArtwork({ card, className = '' }: CardArtworkProps) {
-  const [stage, setStage] = useState<'custom' | 'official' | 'fallback' | 'svg'>(() =>
-    card.customArtUrl ? 'custom' : card.isFanCard ? 'svg' : 'official'
-  );
-  const [loaded, setLoaded] = useState(false);
+  const [stage, setStage] = useState<'direct_cdn' | 'proxy' | 'fallback' | 'svg'>('direct_cdn');
 
   useEffect(() => {
-    setStage(card.customArtUrl ? 'custom' : card.isFanCard ? 'svg' : 'official');
-    setLoaded(false);
+    setStage('direct_cdn');
   }, [card.id, card.passcode, card.customArtUrl, card.isFanCard]);
 
-  useEffect(() => {
-    if (stage !== 'official' || loaded) return;
-    const timer = window.setTimeout(() => {
-      setStage(card.fallbackImage ? 'fallback' : 'svg');
-    }, 2800);
-    return () => window.clearTimeout(timer);
-  }, [stage, loaded, card.fallbackImage]);
+  const directCdnUrl = card.isFanCard
+    ? FANCARD_DIRECT_CDN_MAP[card.id]
+    : `https://images.ygoprodeck.com/images/cards_cropped/${card.passcode}.jpg`;
 
-  if (stage === 'custom' && card.customArtUrl) {
+  const proxyUrl = card.customArtUrl ? card.customArtUrl : getOfficialCardArtUrl(card.passcode);
+
+  if (stage === 'direct_cdn' && directCdnUrl) {
     return (
       <div
         className={`relative overflow-hidden ${className}`}
         style={{
-          background: `radial-gradient(circle at 50% 42%, ${card.holoColor}45 0%, #091c18 65%, #060a10 100%)`,
+          background: `radial-gradient(circle at 50% 42%, ${card.holoColor}38 0%, #111827 65%, #070b14 100%)`,
         }}
       >
         <img
-          src={card.customArtUrl}
+          src={directCdnUrl}
           alt={card.name}
-          loading="eager"
+          loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
           draggable={false}
-          onError={() => setStage('svg')}
+          onError={() => setStage('proxy')}
           className="w-full h-full object-cover object-center select-none pointer-events-none"
         />
       </div>
     );
   }
 
-  const officialUrl = getOfficialCardArtUrl(card.passcode);
-
-  if (stage === 'official') {
+  if (stage === 'proxy' && proxyUrl) {
     return (
       <div
         className={`relative overflow-hidden ${className}`}
@@ -59,13 +65,12 @@ export function CardArtwork({ card, className = '' }: CardArtworkProps) {
         }}
       >
         <img
-          src={officialUrl}
+          src={proxyUrl}
           alt={card.name}
-          loading="eager"
+          loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
           draggable={false}
-          onLoad={() => setLoaded(true)}
           onError={() => {
             if (card.fallbackImage) {
               setStage('fallback');
@@ -85,6 +90,8 @@ export function CardArtwork({ card, className = '' }: CardArtworkProps) {
         <img
           src={card.fallbackImage}
           alt={card.name}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           draggable={false}
           onError={() => setStage('svg')}
@@ -94,7 +101,7 @@ export function CardArtwork({ card, className = '' }: CardArtworkProps) {
     );
   }
 
-  // Stylized Fan-Art Prismatic Crest (for secondary FanCards) or Millennium SVG fallback (zero broken images)
+  // Stylized Fan-Art Prismatic Crest or Millennium SVG fallback (zero broken images)
   if (card.isFanCard) {
     const primary = card.holoColor || '#10b981';
     const isDragon = card.holoForm === 'dragon';
@@ -115,7 +122,6 @@ export function CardArtwork({ card, className = '' }: CardArtworkProps) {
               <stop offset="100%" stopColor="#2dd4bf" />
             </linearGradient>
           </defs>
-          {/* Outer celestial astrolabe rings */}
           <circle cx="100" cy="100" r="82" fill="none" stroke={`url(#fan_grad_${card.id})`} strokeWidth="2.5" strokeDasharray="8 4" opacity="0.8" />
           <circle cx="100" cy="100" r="64" fill="none" stroke="#facc15" strokeWidth="1.5" opacity="0.55" />
           <polygon points="100,18 172,100 100,182 28,100" fill="none" stroke={primary} strokeWidth="2" opacity="0.65" />

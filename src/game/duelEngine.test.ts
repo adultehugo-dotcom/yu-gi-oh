@@ -803,10 +803,259 @@ test('7-State 3D Hologram Animation Pose Calculator produces finite, distinct po
   assert.ok(koMid.koTiltX < -0.3, 'KO_FALL must tilt creature backward');
   assert.ok(koMid.koSinkY < -0.2, 'KO_FALL must sink creature downward');
   assert.ok(koMid.glitchSpike > 0.5, 'KO_FALL must spike hologram glitch');
+  assert.ok(koMid.deathCrackIntensity > 0.6, 'KO_FALL must ignite incandescent body death cracks');
   assert.ok(Number.isFinite(koMid.eyeEmissive) && koMid.eyeEmissive < idle.eyeEmissive);
 });
 
+test('Adaptive Soundtrack Director resolves Egyptian menu ambience and all 4 turn-based combat moods with proper priority', async () => {
+  const { resolveBackgroundMusicMood } = await import('./combatAudioLogic');
+  const { getCard } = await import('./cardDatabase');
 
+  assert.equal(resolveBackgroundMusicMood({ inDuel: false }), 'menu_egyptian');
+  assert.equal(
+    resolveBackgroundMusicMood({
+      inDuel: true,
+      duelWinner: 'player',
+      activePlayer: 'player',
+      phase: 'BP',
+    }),
+    'menu_egyptian'
+  );
 
+  const kuriboh = getCard('kuriboh');
+  const bewd = getCard('dragon_blanc_yeux_bleus');
+  const slifer = getCard('slifer_dragon_ciel');
 
+  assert.equal(
+    resolveBackgroundMusicMood({
+      inDuel: true,
+      activePlayer: 'player',
+      phase: 'MP1',
+      playerLp: 8000,
+      opponentLp: 8000,
+      fieldMonsterCards: [kuriboh],
+    }),
+    'player_turn'
+  );
+
+  assert.equal(
+    resolveBackgroundMusicMood({
+      inDuel: true,
+      activePlayer: 'opponent',
+      phase: 'MP1',
+      playerLp: 8000,
+      opponentLp: 8000,
+      fieldMonsterCards: [kuriboh],
+    }),
+    'opponent_turn'
+  );
+
+  assert.equal(
+    resolveBackgroundMusicMood({
+      inDuel: true,
+      activePlayer: 'opponent',
+      phase: 'BP',
+      playerLp: 6000,
+      opponentLp: 7000,
+      fieldMonsterCards: [kuriboh],
+    }),
+    'battle_phase'
+  );
+
+  // Critical LP <= 2000 overrides BP and turn owner
+  assert.equal(
+    resolveBackgroundMusicMood({
+      inDuel: true,
+      activePlayer: 'player',
+      phase: 'MP1',
+      playerLp: 1800,
+      opponentLp: 8000,
+      fieldMonsterCards: [kuriboh],
+    }),
+    'critical_boss'
+  );
+
+  // Boss (3000+ ATK) or Egyptian God on field triggers critical_boss urgency even at full LP
+  assert.equal(
+    resolveBackgroundMusicMood({
+      inDuel: true,
+      activePlayer: 'player',
+      phase: 'MP1',
+      playerLp: 8000,
+      opponentLp: 8000,
+      fieldMonsterCards: [bewd],
+    }),
+    'critical_boss'
+  );
+  assert.equal(
+    resolveBackgroundMusicMood({
+      inDuel: true,
+      activePlayer: 'opponent',
+      phase: 'MP1',
+      playerLp: 8000,
+      opponentLp: 8000,
+      fieldMonsterCards: [slifer],
+    }),
+    'critical_boss'
+  );
+});
+
+test('3D Hologram Pose Blender smoothly interpolates hover transitions over ~0.35s without single-frame snapping', async () => {
+  const { computeHoloAnimPose, blendHoloPose, getHoloSculptBlueprint } = await import(
+    './holoSculptures3D'
+  );
+  const { getCard } = await import('./cardDatabase');
+
+  const bp = getHoloSculptBlueprint(getCard('dragon_blanc_yeux_bleus'));
+  const idle = computeHoloAnimPose({ elapsed: 1.0, zoneIndex: 2, state: 'IDLE' }, bp);
+  const hovered = computeHoloAnimPose(
+    { elapsed: 1.0, zoneIndex: 2, state: 'HOVER_OR_INSPECT', isHoveredOrInspected: true },
+    bp
+  );
+
+  assert.equal(idle.hoverGridIntensity, 0);
+  assert.equal(hovered.hoverGridIntensity, 1);
+
+  // After 1 single 60fps frame (16ms), pose must glide smoothly (~15%) instead of snapping 100%!
+  const afterOneFrame = blendHoloPose(idle, hovered, 0.016, 0.35);
+  assert.ok(
+    afterOneFrame.hoverGridIntensity > 0.08 && afterOneFrame.hoverGridIntensity < 0.25,
+    `Expected smooth 1-frame hoverGrid glide, got ${afterOneFrame.hoverGridIntensity}`
+  );
+  assert.ok(
+    afterOneFrame.wingBaseY < idle.wingBaseY && afterOneFrame.wingBaseY > hovered.wingBaseY,
+    'Wings must smoothly spread instead of snapping instantly'
+  );
+
+  // Simulate 24 frames (~0.38s) -> must converge cleanly to >96% of target hovered pose
+  let cur = idle;
+  for (let i = 0; i < 24; i++) {
+    cur = blendHoloPose(cur, hovered, 0.016, 0.35);
+  }
+  assert.ok(cur.hoverGridIntensity > 0.96, `Expected >96% convergence after 0.38s, got ${cur.hoverGridIntensity}`);
+  assert.ok(Math.abs(cur.wingBaseY - hovered.wingBaseY) < 0.01);
+});
+
+test('Egyptian Gods require 2 tributes normally and allow Turn 4+ Divine Calling (1 field monster + 1 banished GY card)', async () => {
+  const { getRequiredTributes, canNormalSummonCard } = await import('./duelEngine');
+  const { getCard } = await import('./cardDatabase');
+
+  const obelisk = getCard('obelisk_tourmenteur');
+  assert.equal(getRequiredTributes(obelisk), 2, 'Egyptian Gods now require 2 tributes instead of 3');
+
+  let state = makeDeterministicDuel(
+    ['obelisk_tourmenteur', 'kuriboh', 'garde_celte', 'sangan', 'boeuf_combat', 'dragon_alexandrite'],
+    ['boeuf_combat', 'elfe_mystique', 'genie_lampe', 'kuriboh', 'garde_celte', 'bebe_dragon']
+  );
+
+  const obeliskHand = state.players.player.hand.find((c) => c.cardId === 'obelisk_tourmenteur')!;
+  // With only 1 monster on field on Turn 1, Obelisk cannot be summoned
+  state.players.player.monsters[0] = {
+    instanceId: 'm1',
+    cardId: 'kuriboh',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.players.player.graveyard.push({ instanceId: 'gy1', cardId: 'pot_de_cupidite' });
+  assert.equal(canNormalSummonCard(state, 'player', obeliskHand.instanceId).allowed, false);
+
+  // On Turn 4+, Divine Calling allows summoning Obelisk with 1 monster on field + 1 GY card banished!
+  state.turn = 4;
+  const checkDivine = canNormalSummonCard(state, 'player', obeliskHand.instanceId);
+  assert.equal(checkDivine.allowed, true);
+  assert.equal(checkDivine.requiredTributes, 1);
+
+  state = summonMonster(state, 'player', obeliskHand.instanceId, 'ATK', false, [0]);
+  assert.ok(
+    state.players.player.monsters.some((m) => m?.cardId === 'obelisk_tourmenteur'),
+    'Obelisk must be summoned onto the field via Appel Divin'
+  );
+  // The original GY card was banished, and the 1 field tribute went to GY -> total GY length is 1 (kuriboh)
+  assert.equal(state.players.player.graveyard.length, 1);
+  assert.equal(state.players.player.graveyard[0].cardId, 'kuriboh');
+});
+
+test('Multi-Universe 3D Arena selector rotates across all 6 universes in random mode and respects manual mode', async () => {
+  const { ALL_UNIVERSE_ARENAS, resolveDuelArenaSkin, setArenaSelectionMode } = await import(
+    './economy'
+  );
+
+  assert.equal(ALL_UNIVERSE_ARENAS.length, 6);
+  assert.ok(ALL_UNIVERSE_ARENAS.includes('nordic_frost'));
+
+  let profile = createInitialProfile();
+  assert.equal(profile.arenaSelectionMode, 'random');
+
+  const first = resolveDuelArenaSkin(profile, () => 0);
+  profile = first.updatedProfile;
+  const second = resolveDuelArenaSkin(profile, () => 0);
+  assert.notEqual(
+    first.arenaSkin,
+    second.arenaSkin,
+    'Random arena rotation must avoid immediate repeats'
+  );
+
+  profile = setArenaSelectionMode(profile, 'manual', 'nordic_frost');
+  const manualPick = resolveDuelArenaSkin(profile, () => 0.5);
+  assert.equal(manualPick.arenaSkin, 'nordic_frost');
+});
+
+test('Ultra-rare SHR (6.5s) and FAN (7.5s) pack ceremonies plan 4 distinct acts and corrected 3D sculpt blueprints', async () => {
+  const { planPackCardReveal, SHR_CEREMONY_SPEC, FAN_CEREMONY_SPEC } = await import(
+    './packCeremonyLogic'
+  );
+  const { getHoloSculptBlueprint } = await import('./holoSculptures3D');
+  const { getCard } = await import('./cardDatabase');
+
+  const shrPlan = planPackCardReveal(getCard('slifer_dragon_ciel'), 4, 0.2);
+  assert.equal(shrPlan.riserDurationMs, 6500);
+  assert.equal(shrPlan.ceremonySpec?.acts.length, 4);
+  assert.equal(SHR_CEREMONY_SPEC.totalDurationMs, 6500);
+
+  const fanPlan = planPackCardReveal(getCard('fan_chronos_dragon'), 4, 0.2);
+  assert.equal(fanPlan.riserDurationMs, 7500);
+  assert.equal(fanPlan.ceremonySpec?.acts.length, 4);
+  assert.equal(FAN_CEREMONY_SPEC.totalDurationMs, 7500);
+
+  // Corrected 3D monster morphologies (Man-Eater Bug, White Stone of Legend, Gemini Elf)
+  assert.equal(
+    getHoloSculptBlueprint(getCard('insecte_mangeur_hommes')).morphology,
+    'armored_scarab_insect'
+  );
+  assert.equal(
+    getHoloSculptBlueprint(getCard('pierre_blanche_legende')).morphology,
+    'crystalline_dragon_egg'
+  );
+  assert.equal(
+    getHoloSculptBlueprint(getCard('soldat_gemini')).morphology,
+    'luminous_twin_elves'
+  );
+});
+
+test('Mob Psycho 100 percentage counter audio curve & 6 Epic Combat Music tracks scale tension accurately', async () => {
+  const { computeMobPsychoCounterTickParams, EPIC_COMBAT_MUSIC_TRACKS } = await import(
+    './combatAudioLogic'
+  );
+
+  const startTick = computeMobPsychoCounterTickParams(0, false);
+  const midTick = computeMobPsychoCounterTickParams(0.6, false);
+  const climaxTick = computeMobPsychoCounterTickParams(0.95, true);
+
+  assert.ok(climaxTick.tickRate > midTick.tickRate && midTick.tickRate > startTick.tickRate);
+  assert.ok(
+    climaxTick.filterFreqHz > midTick.filterFreqHz &&
+      midTick.filterFreqHz > startTick.filterFreqHz
+  );
+  assert.equal(startTick.cadenceMs, 35);
+  assert.equal(climaxTick.cadenceMs, 52);
+  assert.ok(climaxTick.psychicOvertoneVolume > 0);
+  assert.equal(Object.keys(EPIC_COMBAT_MUSIC_TRACKS).length, 6);
+});
 

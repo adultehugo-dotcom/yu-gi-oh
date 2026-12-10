@@ -22,15 +22,42 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
-// In-memory LRU cache for official Yu-Gi-Oh! cropped card artwork
+// In-memory LRU cache & in-flight deduplication for official & community Yu-Gi-Oh! cropped card artwork
 const cardArtCache = new Map<string, { buf: Buffer; contentType: string }>();
-const MAX_ART_CACHE = 120;
+const cardArtInFlight = new Map<string, Promise<{ buf: Buffer; contentType: string } | null>>();
+const fanCardArtCache = new Map<string, { buf: Buffer; contentType: string }>();
+const fanCardArtInFlight = new Map<string, Promise<{ buf: Buffer; contentType: string } | null>>();
+const MAX_ART_CACHE = 400;
+
+// 100% Real Internet-Sourced Yu-Gi-Oh! card illustrations for the 10 FanCards (zero AI-generated local files)
+const FANCARD_WEB_ART_MAP: Record<string, string> = {
+  fan_chronos_dragon: 'https://images.ygoprodeck.com/images/cards_cropped/34408491.jpg',
+  fan_pharaoh_shadow: 'https://images.ygoprodeck.com/images/cards_cropped/21208154.jpg',
+  fan_cyber_valkyrie: 'https://images.ygoprodeck.com/images/cards_cropped/77625948.jpg',
+  fan_kuriboh_emperor: 'https://images.ygoprodeck.com/images/cards_cropped/10000030.jpg',
+  fan_exodia_necros_prime: 'https://images.ygoprodeck.com/images/cards_cropped/13893596.jpg',
+  fan_crimson_nova_wyvern: 'https://images.ygoprodeck.com/images/cards_cropped/19959742.jpg',
+  fan_astral_knight: 'https://images.ygoprodeck.com/images/cards_cropped/97268402.jpg',
+  fan_eclipse_leviathan: 'https://images.ygoprodeck.com/images/cards_cropped/10000040.jpg',
+  fan_sanctuary_eternity: 'https://images.ygoprodeck.com/images/cards_cropped/48130397.jpg',
+  fan_mirror_of_destiny: 'https://images.ygoprodeck.com/images/cards_cropped/64631466.jpg',
+};
 
 // Verified royalty-free non-brass electronic soundtracks & realistic physical card/energy SFX web assets (100% zero trumpets/horns)
 const AUDIO_ASSET_MAP: Record<string, string> = {
+  music_menu: 'https://assets.mixkit.co/music/1020/1020.mp3',
+  music_player_turn: 'https://assets.mixkit.co/music/689/689.mp3',
+  music_opponent_turn: 'https://assets.mixkit.co/music/670/670.mp3',
   music_calm: 'https://assets.mixkit.co/music/614/614.mp3',
-  music_battle: 'https://assets.mixkit.co/music/615/615.mp3',
-  music_clutch: 'https://assets.mixkit.co/music/628/628.mp3',
+  music_battle: 'https://assets.mixkit.co/music/678/678.mp3',
+  music_clutch: 'https://assets.mixkit.co/music/225/225.mp3',
+  music_epic_colosseum: 'https://assets.mixkit.co/music/689/689.mp3',
+  music_epic_overdrive: 'https://assets.mixkit.co/music/678/678.mp3',
+  music_epic_shadow: 'https://assets.mixkit.co/music/670/670.mp3',
+  music_epic_gods: 'https://assets.mixkit.co/music/225/225.mp3',
+  music_epic_kaiba: 'https://assets.mixkit.co/music/615/615.mp3',
+  music_epic_apocalypse: 'https://assets.mixkit.co/music/628/628.mp3',
+  sfx_mob_counter_tick: 'https://assets.mixkit.co/active_storage/sfx/2579/2579-preview.mp3',
   sfx_ui_click: 'https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3',
   sfx_turn_shift: 'https://assets.mixkit.co/active_storage/sfx/1492/1492-preview.mp3',
   sfx_zipper: 'https://assets.mixkit.co/active_storage/sfx/2153/2153-preview.mp3',
@@ -39,7 +66,7 @@ const AUDIO_ASSET_MAP: Record<string, string> = {
   sfx_card_slam: 'https://assets.mixkit.co/active_storage/sfx/2770/2770-preview.mp3',
   sfx_clash: 'https://assets.mixkit.co/active_storage/sfx/2771/2771-preview.mp3',
   sfx_heavy_punch: 'https://assets.mixkit.co/active_storage/sfx/2780/2780-preview.mp3',
-  sfx_lp_tick: 'https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3',
+  sfx_lp_tick: 'https://assets.mixkit.co/active_storage/sfx/2579/2579-preview.mp3',
   sfx_sword: 'https://assets.mixkit.co/active_storage/sfx/1485/1485-preview.mp3',
   sfx_explosion: 'https://assets.mixkit.co/active_storage/sfx/2782/2782-preview.mp3',
   sfx_lightning: 'https://assets.mixkit.co/active_storage/sfx/1704/1704-preview.mp3',
@@ -204,7 +231,64 @@ async function bootstrap() {
       connectedPlayers: clients.size,
       activeRooms: rooms.size,
       cachedCardArts: cardArtCache.size,
+      cachedFanCardArts: fanCardArtCache.size,
     });
+  });
+
+  /**
+   * Same-origin caching proxy for real Internet-sourced FanCard illustrations.
+   */
+  app.get('/api/fancard-art/:cardId', async (req, res) => {
+    const cardId = String(req.params.cardId ?? '').trim();
+    const upstreamUrl = FANCARD_WEB_ART_MAP[cardId];
+    if (!upstreamUrl) {
+      res.status(404).send('Unknown FanCard ID');
+      return;
+    }
+
+    const cached = fanCardArtCache.get(cardId);
+    if (cached) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.buf);
+      return;
+    }
+
+    let pending = fanCardArtInFlight.get(cardId);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 9000);
+          const upstream = await fetch(upstreamUrl, {
+            signal: controller.signal,
+            headers: { 'User-Agent': 'YuGiOhHoloNexus/3.0' },
+          });
+          clearTimeout(timeout);
+          if (!upstream.ok) return null;
+          const arrayBuf = await upstream.arrayBuffer();
+          const buf = Buffer.from(arrayBuf);
+          const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+          fanCardArtCache.set(cardId, { buf, contentType });
+          return { buf, contentType };
+        } catch {
+          return null;
+        } finally {
+          fanCardArtInFlight.delete(cardId);
+        }
+      })();
+      fanCardArtInFlight.set(cardId, pending);
+    }
+
+    const result = await pending;
+    if (!result) {
+      res.status(502).send('FanCard web artwork fetch failed');
+      return;
+    }
+
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(result.buf);
   });
 
   /**
@@ -226,39 +310,51 @@ async function bootstrap() {
       return;
     }
 
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const upstream = await fetch(
-        `https://images.ygoprodeck.com/images/cards_cropped/${passcode}.jpg`,
-        {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'YuGiOhHoloNexus/2.0' },
+    let pending = cardArtInFlight.get(passcode);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 9000);
+          const upstream = await fetch(
+            `https://images.ygoprodeck.com/images/cards_cropped/${passcode}.jpg`,
+            {
+              signal: controller.signal,
+              headers: { 'User-Agent': 'YuGiOhHoloNexus/3.0' },
+            }
+          );
+          clearTimeout(timeout);
+
+          if (!upstream.ok) return null;
+
+          const arrayBuf = await upstream.arrayBuffer();
+          const buf = Buffer.from(arrayBuf);
+          const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+
+          if (cardArtCache.size >= MAX_ART_CACHE) {
+            const firstKey = cardArtCache.keys().next().value;
+            if (firstKey) cardArtCache.delete(firstKey);
+          }
+          cardArtCache.set(passcode, { buf, contentType });
+          return { buf, contentType };
+        } catch {
+          return null;
+        } finally {
+          cardArtInFlight.delete(passcode);
         }
-      );
-      clearTimeout(timeout);
-
-      if (!upstream.ok) {
-        res.status(404).send('Card artwork not found');
-        return;
-      }
-
-      const arrayBuf = await upstream.arrayBuffer();
-      const buf = Buffer.from(arrayBuf);
-      const contentType = upstream.headers.get('content-type') || 'image/jpeg';
-
-      if (cardArtCache.size >= MAX_ART_CACHE) {
-        const firstKey = cardArtCache.keys().next().value;
-        if (firstKey) cardArtCache.delete(firstKey);
-      }
-      cardArtCache.set(passcode, { buf, contentType });
-
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(buf);
-    } catch {
-      res.status(502).send('Card artwork fetch failed');
+      })();
+      cardArtInFlight.set(passcode, pending);
     }
+
+    const result = await pending;
+    if (!result) {
+      res.status(502).send('Card artwork fetch failed');
+      return;
+    }
+
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(result.buf);
   });
 
   /**
@@ -515,19 +611,83 @@ async function bootstrap() {
     });
   });
 
-  if (!isProd) {
+  const fs = await import('fs');
+  const zlib = await import('zlib');
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndex = path.join(distDir, 'index.html');
+  const gzipCache = new Map<string, Buffer>();
+
+  // Iframe-friendly headers for AI Studio mobile & desktop preview (including Brave Shields)
+  app.use((_req, res, next) => {
+    res.removeHeader('X-Frame-Options');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    next();
+  });
+
+  // Serve /src/assets directly so root-relative image paths always resolve cleanly
+  const srcAssetsDir = path.resolve(__dirname, 'src/assets');
+  if (fs.existsSync(srcAssetsDir)) {
+    app.use(
+      '/src/assets',
+      express.static(srcAssetsDir, {
+        maxAge: '7d',
+      })
+    );
+  }
+
+  if (fs.existsSync(distIndex)) {
+    // Serve gzip-compressed JS/CSS bundles from dist/ so mobile 5G preview loads in ~300 KB (3 requests total)
+    // instead of 55+ unbundled Vite dev requests that trigger Cloud Run rate limits
+    app.get('/assets/:file', (req, res, next) => {
+      const fileName = path.basename(String(req.params.file ?? ''));
+      const fullPath = path.join(distDir, 'assets', fileName);
+      if (!fs.existsSync(fullPath)) {
+        next();
+        return;
+      }
+      const ext = path.extname(fileName).toLowerCase();
+      if (ext === '.js' || ext === '.css') {
+        const contentType =
+          ext === '.js' ? 'application/javascript; charset=utf-8' : 'text/css; charset=utf-8';
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Vary', 'Accept-Encoding');
+
+        const acceptEncoding = String(req.headers['accept-encoding'] ?? '');
+        if (acceptEncoding.includes('gzip')) {
+          let compressed = gzipCache.get(fullPath);
+          if (!compressed) {
+            const raw = fs.readFileSync(fullPath);
+            compressed = zlib.gzipSync(raw, { level: 6 });
+            gzipCache.set(fullPath, compressed);
+          }
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Content-Length', String(compressed.length));
+          res.send(compressed);
+          return;
+        }
+      }
+      next();
+    });
+
+    app.use(
+      express.static(distDir, {
+        maxAge: '1h',
+      })
+    );
+
+    app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(distIndex);
+    });
+  } else if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, watch: null },
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
   }
 
   server.listen(PORT, '0.0.0.0', () => {

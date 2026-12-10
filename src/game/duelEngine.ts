@@ -41,7 +41,7 @@ export function shuffleCards<T>(items: T[], rng: () => number = Math.random): T[
 
 export function getRequiredTributes(cardOrLevel: CardDefinition | number | undefined): number {
   if (typeof cardOrLevel === 'object' && cardOrLevel !== null) {
-    if (cardOrLevel.isEgyptianGod) return 3;
+    if (cardOrLevel.isEgyptianGod) return 2;
     const lvl = cardOrLevel.level ?? 4;
     if (lvl <= 4) return 0;
     if (lvl <= 6) return 1;
@@ -50,6 +50,21 @@ export function getRequiredTributes(cardOrLevel: CardDefinition | number | undef
   if (!cardOrLevel || cardOrLevel <= 4) return 0;
   if (cardOrLevel <= 6) return 1;
   return 2;
+}
+
+/**
+ * Checks whether an Egyptian God can be summoned via "Appel Divin" from Turn 4+:
+ * 1 monster on the controller's field + 1 card in the controller's Graveyard to banish.
+ */
+export function canDivineCallGod(
+  state: DuelState,
+  who: 'player' | 'opponent',
+  card: CardDefinition
+): boolean {
+  if (!card.isEgyptianGod || state.turn < 4) return false;
+  const p = state.players[who];
+  const occupiedCount = p.monsters.filter((m) => m !== null).length;
+  return occupiedCount >= 1 && p.graveyard.length >= 1;
 }
 
 export function isJinzoActive(state: DuelState): boolean {
@@ -925,10 +940,13 @@ export function canNormalSummonCard(
   const requiredTributes = getRequiredTributes(card);
   const occupiedCount = p.monsters.filter((m) => m !== null).length;
   if (occupiedCount < requiredTributes) {
+    if (canDivineCallGod(state, who, card)) {
+      return { allowed: true, requiredTributes: 1 };
+    }
     return {
       allowed: false,
       reason: card.isEgyptianGod
-        ? 'Un Dieu Égyptien exige 3 Sacrifices sur votre terrain !'
+        ? 'Un Dieu Égyptien exige 2 Sacrifices (ou Appel Divin dès le Tour 4 : 1 Monstre + 1 carte du Cimetière) !'
         : `Nécessite ${requiredTributes} sacrifice(s) sur votre terrain.`,
       requiredTributes,
     };
@@ -959,6 +977,12 @@ export function summonMonster(
   const inst = p.hand[handIdx];
   const card = getCard(inst.cardId);
 
+  const baseRequiredTributes = getRequiredTributes(card);
+  const occupiedCount = p.monsters.filter((m) => m !== null).length;
+  const usedDivineCalling =
+    Boolean(card.isEgyptianGod) && occupiedCount < baseRequiredTributes && check.requiredTributes === 1;
+  let banishedGyCardName: string | null = null;
+
   // Handle tributes
   if (check.requiredTributes > 0) {
     const validTributes = tributeSlotIndices.filter(
@@ -978,6 +1002,12 @@ export function summonMonster(
       }
     }
     if (chosen.length < check.requiredTributes) return state;
+
+    if (usedDivineCalling) {
+      if (p.graveyard.length === 0) return state;
+      const banished = p.graveyard.shift()!;
+      banishedGyCardName = getCard(banished.cardId).name;
+    }
 
     for (const idx of chosen) {
       const sacrificed = p.monsters[idx]!;
@@ -1014,7 +1044,9 @@ export function summonMonster(
   const label = isFaceDown
     ? `${p.name} pose un monstre face verso en Défense.`
     : isGod
-      ? `INVOCATION DIVINE : ${card.name.toUpperCase()} DESCEND SUR L’ARÈNE !`
+      ? usedDivineCalling
+        ? `APPEL DIVIN (${card.name.toUpperCase()}) : 1 Sacrifice + ${banishedGyCardName} banni du Cimetière !`
+        : `INVOCATION DIVINE : ${card.name.toUpperCase()} DESCEND SUR L’ARÈNE !`
       : check.requiredTributes > 0
         ? `INVOCATION SACRIFICE : ${card.name} (ATK ${card.atk} / DEF ${card.def}) !`
         : `INVOCATION : ${card.name} (${position === 'ATK' ? 'Attaque' : 'Défense'}) !`;

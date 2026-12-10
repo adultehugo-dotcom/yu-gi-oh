@@ -7,9 +7,35 @@
 //   realistic foil tear + crystalline chime, LP decompression cascade + critical <2000 LP alert beep,
 //   metallic sword slashes + heavy explosions, and KaibaCorp mechanical clicks + real paper card slide.
 
-import type { CombatAudioPlan, DefeatedMonsterCryPlan } from './combatAudioLogic';
+import {
+  computeMobPsychoCounterTickParams,
+  EPIC_COMBAT_MUSIC_TRACKS,
+  type BackgroundMusicMood,
+  type CombatAudioPlan,
+  type DefeatedMonsterCryPlan,
+  type EpicCombatTrackId,
+} from './combatAudioLogic';
 
-export type MusicIntensity = 'calm' | 'battle' | 'clutch';
+export type MusicIntensity =
+  | BackgroundMusicMood
+  | 'calm'
+  | 'battle'
+  | 'clutch';
+
+const ALL_MUSIC_MOODS: BackgroundMusicMood[] = [
+  'menu_egyptian',
+  'player_turn',
+  'opponent_turn',
+  'battle_phase',
+  'critical_boss',
+];
+
+function normalizeMusicMood(intensity: MusicIntensity): BackgroundMusicMood {
+  if (intensity === 'calm') return 'player_turn';
+  if (intensity === 'battle') return 'battle_phase';
+  if (intensity === 'clutch') return 'critical_boss';
+  return intensity;
+}
 
 export type SfxAssetKey =
   | 'sfx_ui_click'
@@ -41,9 +67,11 @@ export type SfxAssetKey =
   | 'sfx_electric_surge'
   | 'sfx_holo_curtain'
   | 'sfx_lightning_blast'
-  | 'sfx_magic_sweep';
+  | 'sfx_magic_sweep'
+  | 'sfx_mob_counter_tick';
 
 const PRELOAD_SFX_KEYS: SfxAssetKey[] = [
+  'sfx_mob_counter_tick',
   'sfx_ui_click',
   'sfx_card_flip',
   'sfx_card_draw',
@@ -76,10 +104,28 @@ const PRELOAD_SFX_KEYS: SfxAssetKey[] = [
   'sfx_magic_sweep',
 ];
 
-const MUSIC_KEY_BY_INTENSITY: Record<MusicIntensity, string> = {
-  calm: 'music_calm',
-  battle: 'music_battle',
-  clutch: 'music_clutch',
+const MUSIC_KEY_BY_MOOD: Record<BackgroundMusicMood, string> = {
+  menu_egyptian: 'music_menu',
+  player_turn: 'music_player_turn',
+  opponent_turn: 'music_opponent_turn',
+  battle_phase: 'music_battle',
+  critical_boss: 'music_clutch',
+};
+
+const MUSIC_BASE_VOLUME_BY_MOOD: Record<BackgroundMusicMood, number> = {
+  menu_egyptian: 0.24,
+  player_turn: 0.4,
+  opponent_turn: 0.42,
+  battle_phase: 0.48,
+  critical_boss: 0.52,
+};
+
+const MUSIC_PLAYBACK_RATE_BY_MOOD: Record<BackgroundMusicMood, number> = {
+  menu_egyptian: 0.96,
+  player_turn: 1.02,
+  opponent_turn: 1.0,
+  battle_phase: 1.06,
+  critical_boss: 1.08,
 };
 
 class HoloSoundEngine {
@@ -89,6 +135,7 @@ class HoloSoundEngine {
   private unlocked = false;
   private sfxVolumeScale = 1.0;
   private musicVolumeScale = 1.0;
+  private musicDuckScale = 1.0;
 
   // Prefetched raw MP3 bytes (fetched immediately on load without requiring user gesture)
   private rawBytesCache = new Map<SfxAssetKey, ArrayBuffer>();
@@ -106,10 +153,14 @@ class HoloSoundEngine {
   private activePackHtmlAudios = new Set<HTMLAudioElement>();
   private activePackTimers = new Set<number>();
 
-  // Streaming duel music elements + smooth crossfade
-  private musicElements: Partial<Record<MusicIntensity, HTMLAudioElement>> = {};
+  // Streaming adaptive menu & duel music elements + smooth crossfade + anti-dropout watchdog
+  private musicElements: Partial<Record<BackgroundMusicMood, HTMLAudioElement>> = {};
+  private epicTrackElements: Partial<Record<Exclude<EpicCombatTrackId, 'auto_epic'>, HTMLAudioElement>> = {};
+  private epicCombatTrackOverride: EpicCombatTrackId = 'auto_epic';
   private musicFadeInterval: number | null = null;
-  private musicIntensity: MusicIntensity = 'calm';
+  private musicWatchdogInterval: number | null = null;
+  private musicTransitionToken = 0;
+  private musicIntensity: BackgroundMusicMood = 'menu_egyptian';
   private musicActive = false;
 
   // Throttle rapid ticks (LP drain / zipper / card slide / target lock hover)
@@ -131,11 +182,9 @@ class HoloSoundEngine {
     }
   }
 
-  /** Eagerly fetch all MP3 sound assets in background as soon as the app loads */
+  /** Do not fire any network requests on initial page load; audio assets are fetched lazily on first user interaction */
   private prefetchAllRawAssets(): void {
-    for (const key of PRELOAD_SFX_KEYS) {
-      void this.fetchRawAsset(key);
-    }
+    // Intentionally lazy to keep initial page load at 0 audio HTTP requests
   }
 
   private async fetchRawAsset(key: SfxAssetKey): Promise<ArrayBuffer | null> {
@@ -194,10 +243,12 @@ class HoloSoundEngine {
     }
     if (!this.unlocked) {
       this.unlocked = true;
-      for (const key of PRELOAD_SFX_KEYS) {
+      for (const key of this.rawBytesCache.keys()) {
         void this.decodeBuffer(key);
       }
+      this.getOrCreateMusicElement(this.musicIntensity);
     }
+    this.ensureMusicWatchdog();
     if (this.musicActive && this.musicEnabled && !this.muted) {
       this.applyActiveMusicTrack();
     }
@@ -508,27 +559,113 @@ class HoloSoundEngine {
   }
 
   // =========================================================================
-  // ADAPTIVE CINEMATIC WEB SOUNDTRACK (100% REAL MP3 STREAMING)
+  // ADAPTIVE CINEMATIC WEB SOUNDTRACK (MENU EGYPTIAN + 4 DYNAMIC TURN MOODS)
   // =========================================================================
-  private getOrCreateMusicElement(intensity: MusicIntensity): HTMLAudioElement | null {
+  private getOrCreateMusicElement(mood: BackgroundMusicMood): HTMLAudioElement | null {
     if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
-    if (!this.musicElements[intensity]) {
-      const audio = new Audio(`/api/audio-asset/${MUSIC_KEY_BY_INTENSITY[intensity]}`);
+    if (!this.musicElements[mood]) {
+      const audio = new Audio(`/api/audio-asset/${MUSIC_KEY_BY_MOOD[mood]}`);
       audio.loop = true;
       audio.preload = 'auto';
       audio.volume = 0;
-      this.musicElements[intensity] = audio;
+      try {
+        audio.playbackRate = MUSIC_PLAYBACK_RATE_BY_MOOD[mood];
+      } catch {
+        // ignore
+      }
+      // Self-healing loop & error recovery so combat music never drops out mid-duel
+      audio.addEventListener('ended', () => {
+        if (this.musicActive && this.musicEnabled && !this.muted && this.musicIntensity === mood) {
+          audio.currentTime = 0;
+          audio.play().catch(() => {});
+        }
+      });
+      audio.addEventListener('error', () => {
+        if (this.musicActive && this.musicEnabled && !this.muted && this.musicIntensity === mood) {
+          window.setTimeout(() => {
+            try {
+              audio.load();
+              audio.play().catch(() => {});
+            } catch {
+              // ignore
+            }
+          }, 600);
+        }
+      });
+      this.musicElements[mood] = audio;
     }
-    return this.musicElements[intensity] ?? null;
+    return this.musicElements[mood] ?? null;
+  }
+
+  private getOrCreateEpicTrackElement(
+    trackId: Exclude<EpicCombatTrackId, 'auto_epic'>
+  ): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (!this.epicTrackElements[trackId]) {
+      const meta = EPIC_COMBAT_MUSIC_TRACKS[trackId];
+      const audio = new Audio(`/api/audio-asset/${meta.assetKey}`);
+      audio.loop = true;
+      audio.preload = 'auto';
+      audio.volume = 0;
+      try {
+        audio.playbackRate = meta.playbackRate;
+      } catch {
+        // ignore
+      }
+      audio.addEventListener('ended', () => {
+        if (
+          this.musicActive &&
+          this.musicEnabled &&
+          !this.muted &&
+          this.epicCombatTrackOverride === trackId
+        ) {
+          audio.currentTime = 0;
+          audio.play().catch(() => {});
+        }
+      });
+      this.epicTrackElements[trackId] = audio;
+    }
+    return this.epicTrackElements[trackId] ?? null;
+  }
+
+  private ensureMusicWatchdog(): void {
+    if (typeof window === 'undefined' || this.musicWatchdogInterval !== null) return;
+    this.musicWatchdogInterval = window.setInterval(() => {
+      if (!this.musicActive || !this.musicEnabled || this.muted || !this.unlocked) return;
+      const useOverride =
+        this.musicIntensity !== 'menu_egyptian' && this.epicCombatTrackOverride !== 'auto_epic';
+      const activeEl = useOverride
+        ? this.epicTrackElements[
+            this.epicCombatTrackOverride as Exclude<EpicCombatTrackId, 'auto_epic'>
+          ]
+        : this.musicElements[this.musicIntensity];
+      if (!activeEl || activeEl.paused || activeEl.ended || activeEl.volume < 0.02) {
+        this.applyActiveMusicTrack();
+      }
+    }, 2200);
   }
 
   private pauseAllMusic(): void {
+    this.musicTransitionToken += 1;
     if (this.musicFadeInterval !== null) {
       window.clearInterval(this.musicFadeInterval);
       this.musicFadeInterval = null;
     }
-    for (const key of ['calm', 'battle', 'clutch'] as MusicIntensity[]) {
+    for (const key of ALL_MUSIC_MOODS) {
       const el = this.musicElements[key];
+      if (el) {
+        try {
+          el.pause();
+          el.volume = 0;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const trackId of Object.keys(EPIC_COMBAT_MUSIC_TRACKS) as Array<
+      Exclude<EpicCombatTrackId, 'auto_epic'>
+    >) {
+      const el = this.epicTrackElements[trackId];
       if (el) {
         try {
           el.pause();
@@ -542,14 +679,40 @@ class HoloSoundEngine {
 
   private applyActiveMusicTrack(): void {
     if (!this.musicActive || !this.musicEnabled || this.muted) return;
-    const targetEl = this.getOrCreateMusicElement(this.musicIntensity);
+    this.ensureMusicWatchdog();
+    const targetMood = this.musicIntensity;
+    const useOverride =
+      targetMood !== 'menu_egyptian' && this.epicCombatTrackOverride !== 'auto_epic';
+    const overrideKey = useOverride
+      ? (this.epicCombatTrackOverride as Exclude<EpicCombatTrackId, 'auto_epic'>)
+      : null;
+
+    const targetEl = overrideKey
+      ? this.getOrCreateEpicTrackElement(overrideKey)
+      : this.getOrCreateMusicElement(targetMood);
     if (!targetEl) return;
 
-    const baseVol =
-      this.musicIntensity === 'clutch' ? 0.34 : this.musicIntensity === 'battle' ? 0.28 : 0.22;
-    const targetVol = Math.max(0, Math.min(0.85, baseVol * this.musicVolumeScale));
+    const token = ++this.musicTransitionToken;
+    const baseVol = overrideKey
+      ? EPIC_COMBAT_MUSIC_TRACKS[overrideKey].baseVolume
+      : (MUSIC_BASE_VOLUME_BY_MOOD[targetMood] ?? 0.4);
+    const targetVol = Math.max(
+      0,
+      Math.min(0.92, baseVol * this.musicVolumeScale * this.musicDuckScale)
+    );
+    const baseRate = overrideKey
+      ? EPIC_COMBAT_MUSIC_TRACKS[overrideKey].playbackRate
+      : (MUSIC_PLAYBACK_RATE_BY_MOOD[targetMood] ?? 1.0);
+    try {
+      targetEl.playbackRate =
+        this.criticalLowLpActive && targetMood !== 'menu_egyptian'
+          ? Math.min(1.24, baseRate * 1.08)
+          : baseRate;
+    } catch {
+      // ignore
+    }
 
-    if (!targetEl.paused && Math.abs(targetEl.volume - targetVol) <= 0.02) {
+    if (!targetEl.paused && Math.abs(targetEl.volume - targetVol) <= 0.015) {
       return;
     }
 
@@ -557,28 +720,50 @@ class HoloSoundEngine {
     if (playPromise && typeof playPromise.then === 'function') {
       playPromise
         .then(() => {
-          this.crossfadeTo(this.musicIntensity, targetVol);
+          if (token !== this.musicTransitionToken) return;
+          this.crossfadeToElement(targetEl, targetVol, token);
         })
         .catch(() => {
-          // Will automatically retry on next pointerdown/keydown via unlockAudio()
+          // Will automatically retry on next pointerdown/keydown or watchdog tick
         });
     } else {
-      this.crossfadeTo(this.musicIntensity, targetVol);
+      this.crossfadeToElement(targetEl, targetVol, token);
     }
   }
 
-  private crossfadeTo(active: MusicIntensity, targetVol: number): void {
+  private crossfadeToElement(
+    activeEl: HTMLAudioElement,
+    targetVol: number,
+    token: number
+  ): void {
     if (this.musicFadeInterval !== null) {
       window.clearInterval(this.musicFadeInterval);
     }
     this.musicFadeInterval = window.setInterval(() => {
+      if (token !== this.musicTransitionToken) {
+        if (this.musicFadeInterval !== null) {
+          window.clearInterval(this.musicFadeInterval);
+          this.musicFadeInterval = null;
+        }
+        return;
+      }
       let done = true;
-      for (const key of ['calm', 'battle', 'clutch'] as MusicIntensity[]) {
-        const el = this.musicElements[key];
-        if (!el) continue;
-        const goal = key === active ? targetVol : 0;
+      const allElements: HTMLAudioElement[] = [];
+      for (const key of ALL_MUSIC_MOODS) {
+        if (this.musicElements[key]) allElements.push(this.musicElements[key]!);
+      }
+      for (const trackId of Object.keys(EPIC_COMBAT_MUSIC_TRACKS) as Array<
+        Exclude<EpicCombatTrackId, 'auto_epic'>
+      >) {
+        if (this.epicTrackElements[trackId]) {
+          allElements.push(this.epicTrackElements[trackId]!);
+        }
+      }
+
+      for (const el of allElements) {
+        const goal = el === activeEl ? targetVol : 0;
         const diff = goal - el.volume;
-        if (Math.abs(diff) > 0.015) {
+        if (Math.abs(diff) > 0.01) {
           el.volume = Math.max(0, Math.min(1, el.volume + diff * 0.24));
           done = false;
         } else {
@@ -592,19 +777,58 @@ class HoloSoundEngine {
         window.clearInterval(this.musicFadeInterval);
         this.musicFadeInterval = null;
       }
-    }, 60);
+    }, 50);
   }
 
-  public startDuelMusic(intensity: MusicIntensity = 'calm'): void {
-    this.musicIntensity = intensity;
+  public setEpicCombatTrack(trackId: EpicCombatTrackId): void {
+    if (this.epicCombatTrackOverride === trackId) return;
+    this.epicCombatTrackOverride = trackId;
+    if (this.musicActive && this.musicEnabled && !this.muted) {
+      this.applyActiveMusicTrack();
+    }
+  }
+
+  public getEpicCombatTrack(): EpicCombatTrackId {
+    return this.epicCombatTrackOverride;
+  }
+
+  public startMenuMusic(): void {
+    this.setMusicMood('menu_egyptian');
+  }
+
+  public setMusicMood(intensity: MusicIntensity): void {
+    const mood = normalizeMusicMood(intensity);
+    const changed = this.musicIntensity !== mood || !this.musicActive;
+    this.musicIntensity = mood;
     this.musicActive = true;
     if (!this.musicEnabled || this.muted) return;
-    this.applyActiveMusicTrack();
+    if (changed) {
+      this.applyActiveMusicTrack();
+    }
+  }
+
+  public getMusicMood(): BackgroundMusicMood {
+    return this.musicIntensity;
+  }
+
+  /** Smoothly ducks BGM during booster pack openings so tactile card SFX shine cleanly */
+  public setMusicDucking(ducked: boolean): void {
+    const next = ducked ? 0.26 : 1.0;
+    if (Math.abs(this.musicDuckScale - next) < 0.01) return;
+    this.musicDuckScale = next;
+    if (this.musicActive && this.musicEnabled && !this.muted) {
+      this.applyActiveMusicTrack();
+    }
+  }
+
+  public startDuelMusic(intensity: MusicIntensity = 'player_turn'): void {
+    this.setMusicMood(intensity);
   }
 
   public setMusicIntensity(intensity: MusicIntensity): void {
-    if (this.musicIntensity === intensity) return;
-    this.musicIntensity = intensity;
+    const mood = normalizeMusicMood(intensity);
+    if (this.musicIntensity === mood && this.musicActive) return;
+    this.musicIntensity = mood;
     if (this.musicActive && this.musicEnabled && !this.muted) {
       this.applyActiveMusicTrack();
     }
@@ -629,37 +853,140 @@ class HoloSoundEngine {
     });
   }
 
-  /** Real paper card slide / shuffle on card hover or drag */
+  /** Crisp laminated paper card slide / glide (replaces harsh raw slide sample) */
   public playCardSlide(pitchScale = 1): void {
     const now = performance.now();
     if (now - this.lastCardSlideTime < 65) return;
     this.lastCardSlideTime = now;
-    this.playWebSfx('sfx_card_slide', {
-      volume: 0.48,
-      rate: Math.max(0.85, Math.min(1.25, pitchScale)),
-      jitter: 0.05,
-      maxDuration: 0.38,
-    });
-  }
-
-  /** Crisp paper card draw + slide */
-  public playCardDraw(): void {
-    this.playWebSfx('sfx_card_draw', { volume: 0.56, maxDuration: 0.52 });
-    this.playWebSfx('sfx_card_slide', { volume: 0.38, rate: 1.08, maxDuration: 0.35, delayMs: 35 });
-  }
-
-  /** KaibaCorp Holographic Shutter & Golden Flash Menu Transition */
-  public playHoloCurtain(): void {
-    this.playWebSfx('sfx_holo_curtain', {
-      volume: 0.46,
-      rate: 1.08,
-      maxDuration: 0.52,
-    });
-    this.playWebSfx('sfx_ui_click', {
+    const rate = Math.max(0.9, Math.min(1.3, pitchScale * 1.18));
+    this.playProcessedPackSfx('sfx_card_flip', {
       volume: 0.36,
-      rate: 1.24,
-      maxDuration: 0.2,
-      delayMs: 45,
+      startRate: rate,
+      endRate: rate * 0.88,
+      maxDuration: 0.14,
+      filterType: 'bandpass',
+      startFreq: 1450,
+      endFreq: 850,
+      filterQ: 1.1,
+    });
+  }
+
+  /** Crisp paper card draw + subtle tactile snap into hand */
+  public playCardDraw(): void {
+    this.playProcessedPackSfx('sfx_card_flip', {
+      volume: 0.46,
+      startRate: 1.24,
+      endRate: 1.02,
+      maxDuration: 0.16,
+      filterType: 'bandpass',
+      startFreq: 950,
+      endFreq: 1850,
+      filterQ: 1.0,
+    });
+    this.playProcessedPackSfx('sfx_card_slam', {
+      volume: 0.24,
+      startRate: 1.42,
+      endRate: 1.18,
+      maxDuration: 0.1,
+      delayMs: 50,
+      filterType: 'lowpass',
+      startFreq: 1250,
+    });
+  }
+
+  /**
+   * Deep Solid-Vision Holographic Breath + KaibaCorp Console Boot Sequence (Game Launch).
+   * Warm low-end air swell + crisp dual mechanical console lock-in + velvety sub-bass anchor.
+   */
+  public playGameLaunch(): void {
+    this.unlockAudio();
+    // 1. Deep Solid-Vision holographic air swell opening smoothly from 120Hz -> 480Hz
+    this.playProcessedPackSfx('sfx_mystic_rumble', {
+      volume: 0.42,
+      startRate: 0.68,
+      endRate: 0.94,
+      maxDuration: 0.72,
+      pan: 0,
+      filterType: 'lowpass',
+      startFreq: 140,
+      endFreq: 520,
+      filterQ: 0.9,
+    });
+    // 2. Soft filtered holographic projection breath
+    this.playProcessedPackSfx('sfx_pack_tear', {
+      volume: 0.24,
+      startRate: 0.58,
+      endRate: 0.88,
+      maxDuration: 0.42,
+      delayMs: 40,
+      pan: -0.18,
+      filterType: 'bandpass',
+      startFreq: 320,
+      endFreq: 920,
+      filterQ: 1.0,
+    });
+    // 3. Crisp dual KaibaCorp console activation clicks
+    this.playProcessedPackSfx('sfx_ui_click', {
+      volume: 0.34,
+      startRate: 0.88,
+      maxDuration: 0.14,
+      delayMs: 95,
+      pan: -0.15,
+      filterType: 'lowpass',
+      startFreq: 2100,
+    });
+    this.playProcessedPackSfx('sfx_ui_click', {
+      volume: 0.4,
+      startRate: 1.16,
+      maxDuration: 0.16,
+      delayMs: 185,
+      pan: 0.15,
+      filterType: 'lowpass',
+      startFreq: 2400,
+    });
+    // 4. Warm velvety sub-bass console lock-in
+    this.playProcessedPackSfx('sfx_heavy_punch', {
+      volume: 0.44,
+      startRate: 0.62,
+      endRate: 0.48,
+      maxDuration: 0.34,
+      delayMs: 175,
+      pan: 0,
+      filterType: 'lowpass',
+      startFreq: 150,
+    });
+  }
+
+  /** Clean KaibaCorp Holographic Shutter Menu Transition (velvety filtered sweep, zero screechy beeps) */
+  public playHoloCurtain(): void {
+    this.playProcessedPackSfx('sfx_card_flip', {
+      volume: 0.28,
+      startRate: 0.78,
+      endRate: 1.12,
+      maxDuration: 0.22,
+      pan: 0,
+      filterType: 'bandpass',
+      startFreq: 420,
+      endFreq: 1180,
+      filterQ: 0.95,
+    });
+    this.playProcessedPackSfx('sfx_heavy_punch', {
+      volume: 0.24,
+      startRate: 0.68,
+      endRate: 0.54,
+      maxDuration: 0.18,
+      delayMs: 25,
+      pan: 0,
+      filterType: 'lowpass',
+      startFreq: 145,
+    });
+    this.playProcessedPackSfx('sfx_ui_click', {
+      volume: 0.28,
+      startRate: 1.06,
+      maxDuration: 0.14,
+      delayMs: 35,
+      filterType: 'lowpass',
+      startFreq: 1900,
     });
   }
 
@@ -701,41 +1028,126 @@ class HoloSoundEngine {
     });
   }
 
-  /** Iconic Yu-Gi-Oh! LP decompression counter tick during LP drain */
-  public playLpTick(): void {
+  /**
+   * Mob Psycho 100 Percentage Counter Sound Signature during LP drain!
+   * Rapid-fire high-tension psychic telemetry clicks (34ms–52ms cadence) with rising resonant frequency
+   * (1780 Hz -> 3000 Hz) + telekinetic static tremor + psychic overtone as the counter rolls.
+   */
+  public playLpTick(progress01 = 0, isCritical = false): void {
     const now = performance.now();
-    if (now - this.lastLpTickTime < 48) return;
+    if (now - this.lastLpTickTime < 28) return;
     this.lastLpTickTime = now;
-    this.playWebSfx('sfx_lp_tick', {
-      volume: 0.34,
-      rate: 1.18,
-      jitter: 0.05,
-      maxDuration: 0.14,
-    });
-  }
 
-  /** Full iconic Yu-Gi-Oh! LP decompression cascade + stabilization tone (optionally delayed after glass shatter) */
-  public playLpDecompress(isCritical = false, delayOffsetMs = 0): void {
-    const tickCount = isCritical ? 8 : 6;
-    for (let i = 0; i < tickCount; i++) {
-      this.playWebSfx('sfx_lp_tick', {
-        volume: isCritical ? 0.42 : 0.36,
-        rate: 1.28 - i * 0.035,
-        jitter: 0.015,
-        maxDuration: 0.13,
-        delayMs: delayOffsetMs + i * 44,
+    const params = computeMobPsychoCounterTickParams(progress01, isCritical);
+
+    // 1. Primary Mob Psycho 100 razor-sharp digital telemetry counter blip
+    this.playProcessedPackSfx('sfx_mob_counter_tick', {
+      volume: params.tickVolume,
+      startRate: params.tickRate,
+      endRate: params.tickRate * 1.07,
+      maxDuration: 0.052,
+      filterType: 'bandpass',
+      startFreq: params.filterFreqHz,
+      endFreq: params.filterFreqHz + 340,
+      filterQ: params.filterQ,
+    });
+
+    // 2. Telekinetic psychic energy static crackling behind the spinning digits
+    this.playProcessedPackSfx('sfx_electric_surge', {
+      volume: params.psychicStaticVolume,
+      startRate: 1.32 + Math.max(0, Math.min(1, progress01)) * 0.36,
+      endRate: 1.48 + Math.max(0, Math.min(1, progress01)) * 0.36,
+      maxDuration: 0.056,
+      filterType: 'bandpass',
+      startFreq: 1150 + Math.round(progress01 * 950),
+      endFreq: 1850 + Math.round(progress01 * 950),
+      filterQ: 2.1,
+    });
+
+    // 3. Piercing psychic tension overtone as the counter approaches 100% of the drop
+    if (params.psychicOvertoneVolume > 0) {
+      this.playWebSfx('sfx_critical_beep', {
+        volume: params.psychicOvertoneVolume,
+        rate: 1.24 + Math.max(0, Math.min(1, progress01)) * 0.32,
+        jitter: 0.008,
+        maxDuration: 0.054,
       });
     }
+  }
+
+  /**
+   * Mob Psycho 100% Psychic Lock-In Impact when the LP counter locks onto the final number:
+   * Heavy telekinetic sub-bass drop + psychic electric fracture + high-tension resonance lock.
+   */
+  public playLpCountdownFinish(isLethal = false, isCritical = false): void {
+    // 1. Heavy psychic telekinetic sub-bass thud
+    this.playWebSfx('sfx_heavy_punch', {
+      volume: isLethal ? 0.66 : 0.48,
+      rate: isLethal ? 0.52 : 0.64,
+      maxDuration: 0.42,
+    });
+    // 2. Sharp psychic shockwave snap
+    this.playWebSfx('sfx_cinematic_hit', {
+      volume: isLethal ? 0.62 : 0.44,
+      rate: isLethal ? 0.78 : 0.94,
+      maxDuration: 0.55,
+      delayMs: 15,
+    });
+    // 3. Telekinetic discharge crackle
+    this.playWebSfx('sfx_electric_surge', {
+      volume: isLethal || isCritical ? 0.48 : 0.34,
+      rate: isLethal ? 1.18 : 1.28,
+      maxDuration: 0.45,
+      delayMs: 25,
+    });
+    // 4. Counter stabilization resonance
     this.playWebSfx('sfx_power_up', {
-      volume: 0.34,
-      rate: 0.8,
+      volume: isLethal ? 0.52 : 0.38,
+      rate: isLethal ? 0.64 : 0.84,
       maxDuration: 0.48,
-      delayMs: delayOffsetMs + tickCount * 44 + 25,
+      delayMs: 35,
+    });
+    if (isCritical || isLethal) {
+      this.playCriticalLpAlert();
+    }
+  }
+
+  /**
+   * Rapid-fire Mob Psycho 100 percentage counter burst on initial LP damage trigger
+   * before/alongside the continuous digital countdown.
+   */
+  public playLpDecompress(isCritical = false, delayOffsetMs = 0): void {
+    const tickCount = isCritical ? 14 : 11;
+    for (let i = 0; i < tickCount; i++) {
+      const progress01 = i / Math.max(1, tickCount - 1);
+      const params = computeMobPsychoCounterTickParams(progress01, isCritical);
+      this.playProcessedPackSfx('sfx_mob_counter_tick', {
+        volume: params.tickVolume * 0.92,
+        startRate: params.tickRate,
+        endRate: params.tickRate * 1.06,
+        maxDuration: 0.048,
+        delayMs: delayOffsetMs + i * 34,
+        filterType: 'bandpass',
+        startFreq: params.filterFreqHz,
+        endFreq: params.filterFreqHz + 300,
+        filterQ: params.filterQ,
+      });
+    }
+    this.playProcessedPackSfx('sfx_electric_surge', {
+      volume: isCritical ? 0.34 : 0.24,
+      startRate: 1.25,
+      endRate: 1.62,
+      maxDuration: 0.38,
+      delayMs: delayOffsetMs,
+      filterType: 'bandpass',
+      startFreq: 1100,
+      endFreq: 2600,
+      filterQ: 1.7,
     });
     if (isCritical) {
       window.setTimeout(() => {
         if (!this.muted) this.playCriticalLpAlert();
-      }, delayOffsetMs + 160);
+      }, delayOffsetMs + tickCount * 34 + 60);
     }
   }
 
@@ -1008,26 +1420,36 @@ class HoloSoundEngine {
   public playPackAppear(highestRarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR' | 'FAN' = 'SR'): void {
     this.stopActivePackSounds();
     const isApex = highestRarity === 'SHR' || highestRarity === 'FAN';
-    this.playProcessedPackSfx('sfx_magic_sweep', {
-      volume: isApex ? 0.64 : 0.52,
-      startRate: 0.85,
-      endRate: isApex ? 1.36 : 1.16,
-      maxDuration: 0.68,
-      filterType: 'bandpass',
-      startFreq: 380,
-      endFreq: 2400,
-      filterQ: 1.2,
+    // 1. Sleek velvety foil air-sweep (clean low-pass shaped paper/foil air rush)
+    this.playProcessedPackSfx('sfx_pack_tear', {
+      volume: 0.32,
+      startRate: 0.88,
+      endRate: 1.14,
+      maxDuration: 0.24,
+      filterType: 'lowpass',
+      startFreq: 480,
+      endFreq: 1750,
     });
-    if (highestRarity === 'UR' || isApex) {
-      this.playProcessedPackSfx('sfx_heavy_punch', {
-        volume: 0.58,
-        startRate: 0.56,
-        maxDuration: 0.52,
-        delayMs: 35,
-        filterType: 'lowpass',
-        startFreq: 240,
-      });
-    }
+    // 2. Crisp physical pack drop-lock
+    this.playProcessedPackSfx('sfx_card_slam', {
+      volume: 0.36,
+      startRate: 1.06,
+      endRate: 0.9,
+      maxDuration: 0.16,
+      delayMs: 75,
+      filterType: 'lowpass',
+      startFreq: 960,
+    });
+    // 3. Soft deep velvet weight underneath
+    this.playProcessedPackSfx('sfx_heavy_punch', {
+      volume: highestRarity === 'UR' || isApex ? 0.5 : 0.32,
+      startRate: 0.62,
+      endRate: 0.48,
+      maxDuration: 0.34,
+      delayMs: 65,
+      filterType: 'lowpass',
+      startFreq: 185,
+    });
   }
 
   /**
@@ -1124,24 +1546,67 @@ class HoloSoundEngine {
     }
   }
 
-  /** Crisp paper card slide when presenting the next card + subtle crystal glint on high rarities */
+  /**
+   * Snappy, velvety card arrival snap (160ms):
+   * Silky laminated paper glide + tight tactile magnetic stop + warm low-end weight (zero harsh squeak!)
+   */
   public playCardWhoosh(cardIndex: number, rarity: 'N' | 'R' | 'SR' | 'UR' | 'SHR' | 'FAN' = 'R'): void {
     this.stopActivePackSounds();
     const zoneIndex = Math.max(0, Math.min(4, cardIndex));
-    this.playWebSfx('sfx_card_slide', {
-      volume: 0.64,
-      rate: 0.96 + cardIndex * 0.04,
-      maxDuration: 0.32,
-      zoneIndex,
-      packChannel: true,
+    const pan = (zoneIndex - 2) * 0.16;
+
+    // 1. Fast, airy laminated card flick-glide (0..130ms)
+    this.playProcessedPackSfx('sfx_card_flip', {
+      volume: 0.46,
+      startRate: 1.26 + cardIndex * 0.03,
+      endRate: 0.98 + cardIndex * 0.02,
+      maxDuration: 0.14,
+      pan,
+      filterType: 'bandpass',
+      startFreq: 860,
+      endFreq: 1750,
+      filterQ: 0.95,
     });
+
+    // 2. Crisp tactile stop-snap right as the card locks at scale 1.0 (~55ms)
+    this.playProcessedPackSfx('sfx_card_slam', {
+      volume: 0.34,
+      startRate: 1.48,
+      endRate: 1.18,
+      maxDuration: 0.11,
+      delayMs: 55,
+      pan: pan * 0.5,
+      filterType: 'bandpass',
+      startFreq: 1450,
+      endFreq: 680,
+      filterQ: 1.15,
+    });
+
+    // 3. Subtle velvety sub-thump cushion so each card feels solid and premium
+    this.playProcessedPackSfx('sfx_heavy_punch', {
+      volume: 0.24,
+      startRate: 0.78,
+      endRate: 0.62,
+      maxDuration: 0.15,
+      delayMs: 52,
+      pan: 0,
+      filterType: 'lowpass',
+      startFreq: 155,
+    });
+
+    // 4. Subtle deep energy hum tease on UR / SHR / FAN (no shrill chime!)
     if (rarity === 'UR' || rarity === 'SHR' || rarity === 'FAN') {
-      this.playProcessedPackSfx('sfx_crystal_chime', {
-        volume: 0.28,
-        startRate: rarity === 'FAN' ? 1.48 : rarity === 'SHR' ? 1.35 : 1.15,
-        maxDuration: 0.36,
-        delayMs: 55,
-        pan: (zoneIndex - 2) * 0.25,
+      this.playProcessedPackSfx('sfx_mystic_rumble', {
+        volume: 0.22,
+        startRate: rarity === 'FAN' ? 1.18 : rarity === 'SHR' ? 1.08 : 0.96,
+        endRate: rarity === 'FAN' ? 1.32 : 1.14,
+        maxDuration: 0.22,
+        delayMs: 35,
+        pan: -pan * 0.5,
+        filterType: 'bandpass',
+        startFreq: 260,
+        endFreq: 560,
+        filterQ: 1.4,
       });
     }
   }
@@ -1226,6 +1691,183 @@ class HoloSoundEngine {
   }
 
   /**
+   * 6.5-SECOND 4-ACT MONUMENTAL AUDIO CEREMONY FOR SECRET HOLO RARE (SHR):
+   * "La Brisure du Sceau Dimensionnel du Millennium"
+   */
+  public playShrDimensionCeremony(): void {
+    this.stopActivePackSounds();
+    // Act 1 (0 - 1500ms): Gravitational eclipse sub-drop + Eye of Horus resonance
+    this.playProcessedPackSfx('sfx_mystic_rumble', {
+      volume: 0.78,
+      startRate: 0.56,
+      endRate: 0.82,
+      maxDuration: 1.45,
+      filterType: 'lowpass',
+      startFreq: 180,
+      endFreq: 520,
+    });
+    this.playProcessedPackSfx('sfx_heavy_punch', {
+      volume: 0.82,
+      startRate: 0.48,
+      endRate: 0.34,
+      maxDuration: 0.75,
+      delayMs: 40,
+      filterType: 'lowpass',
+      startFreq: 210,
+    });
+
+    // Act 2 (1500 - 3400ms): 7 Millennium Relics orbital lock-in chimes
+    for (let i = 0; i < 7; i++) {
+      const rate = 0.88 + i * 0.12;
+      const pan = Math.sin((i / 7) * Math.PI * 2) * 0.75;
+      this.playProcessedPackSfx('sfx_crystal_chime', {
+        volume: 0.48,
+        startRate: rate,
+        maxDuration: 0.55,
+        delayMs: 1500 + i * 240,
+        pan,
+      });
+    }
+
+    // Act 3 (3400 - 5200ms): Dimensional Seal Glass Shatter + Twin Lightning Rift
+    this.playProcessedPackSfx('sfx_glass', {
+      volume: 0.85,
+      startRate: 1.16,
+      endRate: 1.45,
+      maxDuration: 0.85,
+      delayMs: 3420,
+      pan: -0.25,
+    });
+    this.playProcessedPackSfx('sfx_lightning_blast', {
+      volume: 0.8,
+      startRate: 0.96,
+      endRate: 1.24,
+      maxDuration: 1.25,
+      delayMs: 3560,
+      pan: 0.25,
+    });
+    this.playProcessedPackSfx('sfx_power_up', {
+      volume: 0.72,
+      startRate: 0.72,
+      endRate: 1.68,
+      maxDuration: 1.45,
+      delayMs: 3650,
+      filterType: 'bandpass',
+      startFreq: 420,
+      endFreq: 4600,
+      filterQ: 1.8,
+    });
+
+    // Act 4 (5200 - 6500ms): Starlight Epiphany 4-note prismatic crown chord
+    const shrCrownNotes = [
+      { rate: 1.0, delay: 5200, pan: -0.6 },
+      { rate: 1.26, delay: 5340, pan: -0.2 },
+      { rate: 1.498, delay: 5480, pan: 0.2 },
+      { rate: 1.995, delay: 5640, pan: 0.6 },
+    ];
+    for (const n of shrCrownNotes) {
+      this.playProcessedPackSfx('sfx_crystal_chime', {
+        volume: 0.64,
+        startRate: n.rate,
+        maxDuration: 1.1,
+        delayMs: n.delay,
+        pan: n.pan,
+      });
+    }
+  }
+
+  /**
+   * 7.5-SECOND 4-ACT MONUMENTAL AUDIO CEREMONY FOR FANCARD (FAN):
+   * "La Convergence de la Forge du Multivers"
+   */
+  public playFanMultiverseCeremony(): void {
+    this.stopActivePackSounds();
+    // Act 1 (0 - 1800ms): Temporal Anomaly Glitch + Chromatic Inversion Pulse
+    this.playProcessedPackSfx('sfx_electric_surge', {
+      volume: 0.76,
+      startRate: 1.42,
+      endRate: 0.64,
+      maxDuration: 1.15,
+      pan: -0.45,
+    });
+    this.playProcessedPackSfx('sfx_holo_curtain', {
+      volume: 0.68,
+      startRate: 0.74,
+      endRate: 1.38,
+      maxDuration: 1.35,
+      delayMs: 320,
+      pan: 0.45,
+    });
+
+    // Act 2 (1800 - 4100ms): 4D Emerald-Gold Tesseract Expansion
+    this.playProcessedPackSfx('sfx_mystic_rumble', {
+      volume: 0.82,
+      startRate: 0.62,
+      endRate: 1.18,
+      maxDuration: 2.1,
+      delayMs: 1820,
+      filterType: 'bandpass',
+      startFreq: 180,
+      endFreq: 1650,
+      filterQ: 1.5,
+    });
+    for (let i = 0; i < 6; i++) {
+      this.playProcessedPackSfx('sfx_ui_click', {
+        volume: 0.44,
+        startRate: 0.92 + i * 0.14,
+        maxDuration: 0.18,
+        delayMs: 1950 + i * 310,
+        pan: (i % 2 === 0 ? -1 : 1) * 0.55,
+      });
+    }
+
+    // Act 3 (4100 - 6100ms): Creator's Forge Sacred Laser Engraving & Runic Lock
+    this.playProcessedPackSfx('sfx_laser', {
+      volume: 0.72,
+      startRate: 0.86,
+      endRate: 1.54,
+      maxDuration: 1.4,
+      delayMs: 4120,
+      pan: -0.3,
+    });
+    this.playProcessedPackSfx('sfx_magic_sweep', {
+      volume: 0.76,
+      startRate: 0.82,
+      endRate: 1.72,
+      maxDuration: 1.65,
+      delayMs: 4380,
+      pan: 0.3,
+    });
+
+    // Act 4 (6100 - 7500ms): Multiverse Relic Supernova & 5-Note Celestial Harmonic Cascade
+    this.playProcessedPackSfx('sfx_heavy_punch', {
+      volume: 0.92,
+      startRate: 0.44,
+      endRate: 0.3,
+      maxDuration: 0.88,
+      delayMs: 6100,
+      filterType: 'lowpass',
+      startFreq: 210,
+    });
+    const fanNotes = [
+      { rate: 1.0, delay: 6140, pan: -0.7 },
+      { rate: 1.26, delay: 6260, pan: -0.35 },
+      { rate: 1.498, delay: 6390, pan: 0.0 },
+      { rate: 1.888, delay: 6530, pan: 0.35 },
+      { rate: 2.245, delay: 6680, pan: 0.7 },
+    ];
+    for (const n of fanNotes) {
+      this.playProcessedPackSfx('sfx_crystal_chime', {
+        volume: 0.68,
+        startRate: n.rate,
+        maxDuration: 1.15,
+        delayMs: n.delay,
+        pan: n.pan,
+      });
+    }
+  }
+
+  /**
    * DYNAMIC ONE-BY-ONE CARD REVEAL SOUND DESIGN (ZERO TRUMPETS, ZERO OVERLAP):
    * - N: Crisp physical paper card snap + subtle holographic impulse + warm gentle low-end bass!
    * - R: Snappy paper flip + luminous single crystal chime + subtle sheen
@@ -1248,70 +1890,76 @@ class HoloSoundEngine {
     });
 
     if (rarity === 'N') {
-      // SATISFYING NORMAL (N) REVEAL:
-      // 1. Crisp tactile tabletop paper snap (tight bandpass transient pop)
-      this.playProcessedPackSfx('sfx_card_slam', {
-        volume: 0.52,
-        startRate: 1.38,
-        endRate: 1.22,
-        maxDuration: 0.16,
-        delayMs: 12,
-        pan,
-        filterType: 'bandpass',
-        startFreq: 1850,
-        endFreq: 980,
-        filterQ: 1.35,
-      });
-      // 2. Subtle Solid-Vision holographic micro-impulse (short airy sheen)
-      this.playProcessedPackSfx('sfx_power_up', {
-        volume: 0.24,
-        startRate: 1.18,
-        endRate: 1.44,
-        maxDuration: 0.2,
-        delayMs: 18,
-        pan: pan * 0.6,
-        filterType: 'bandpass',
-        startFreq: 1450,
-        endFreq: 2750,
-        filterQ: 2.0,
-      });
-      this.playProcessedPackSfx('sfx_crystal_chime', {
-        volume: 0.16,
-        startRate: 1.32,
-        maxDuration: 0.24,
-        delayMs: 24,
-        pan: -pan * 0.4,
-      });
-      // 3. Warm gentle low-end bass cushion (velvety weight without stealing UR/SHR punch)
+      // SATISFYING SHORT MATTE BASS PULSE FOR COMMON (N) CARDS — ZERO SHRILL CHIMES!
+      // 1. Tight, deep, velvety matte sub-bass thump (lowpass 145Hz -> 88Hz)
       this.playProcessedPackSfx('sfx_heavy_punch', {
-        volume: 0.38,
-        startRate: 0.72,
-        endRate: 0.58,
-        maxDuration: 0.26,
-        delayMs: 10,
+        volume: 0.64,
+        startRate: 0.66,
+        endRate: 0.5,
+        maxDuration: 0.17,
+        delayMs: 6,
         pan: 0,
         filterType: 'lowpass',
-        startFreq: 175,
+        startFreq: 148,
+        endFreq: 86,
+        filterQ: 0.85,
+      });
+      // 2. Soft muted low-mid matte body snap (480Hz -> 240Hz, dry tactile card settle)
+      this.playProcessedPackSfx('sfx_card_slam', {
+        volume: 0.44,
+        startRate: 0.94,
+        endRate: 0.78,
+        maxDuration: 0.12,
+        delayMs: 8,
+        pan: pan * 0.5,
+        filterType: 'lowpass',
+        startFreq: 520,
+        endFreq: 240,
+        filterQ: 0.75,
       });
       return;
     }
 
     if (rarity === 'R') {
-      // Snappy tactile snap + single luminous crystalline chime + warm pulse (~0.52s)
+      // SATISFYING MATTE BASS PULSE FOR RARE (R) CARDS — FULLER DUAL-PULSE LOW-END, ZERO HIGH-PITCHED CHIME!
+      // 1. Primary deep matte sub-bass pulse
       this.playProcessedPackSfx('sfx_heavy_punch', {
-        volume: 0.42,
-        startRate: 0.66,
-        maxDuration: 0.28,
-        delayMs: 14,
+        volume: 0.72,
+        startRate: 0.7,
+        endRate: 0.52,
+        maxDuration: 0.21,
+        delayMs: 6,
+        pan: 0,
         filterType: 'lowpass',
-        startFreq: 195,
+        startFreq: 168,
+        endFreq: 95,
+        filterQ: 0.9,
       });
-      this.playProcessedPackSfx('sfx_crystal_chime', {
-        volume: 0.52,
-        startRate: 1.08,
-        maxDuration: 0.52,
-        delayMs: 22,
-        pan,
+      // 2. Dry matte mid-low tactile snap
+      this.playProcessedPackSfx('sfx_card_slam', {
+        volume: 0.48,
+        startRate: 1.02,
+        endRate: 0.84,
+        maxDuration: 0.14,
+        delayMs: 10,
+        pan: pan * 0.55,
+        filterType: 'lowpass',
+        startFreq: 620,
+        endFreq: 290,
+        filterQ: 0.85,
+      });
+      // 3. Subtle warm harmonic second low-end pulse (gives R a richer tactile weight than N without any shrill chime)
+      this.playProcessedPackSfx('sfx_mystic_rumble', {
+        volume: 0.28,
+        startRate: 0.84,
+        endRate: 0.72,
+        maxDuration: 0.2,
+        delayMs: 42,
+        pan: -pan * 0.35,
+        filterType: 'lowpass',
+        startFreq: 240,
+        endFreq: 130,
+        filterQ: 0.8,
       });
       return;
     }
@@ -1648,12 +2296,14 @@ class HoloSoundEngine {
     if (this.criticalLowLpActive === isUnder1500) return;
     this.criticalLowLpActive = isUnder1500;
 
-    // Adjust music tempo on all tracks
-    for (const key of ['calm', 'battle', 'clutch'] as MusicIntensity[]) {
+    // Adjust music tempo on active duel tracks (never accelerate peaceful menu ambience)
+    for (const key of ALL_MUSIC_MOODS) {
+      if (key === 'menu_egyptian') continue;
       const el = this.musicElements[key];
       if (el) {
         try {
-          el.playbackRate = isUnder1500 ? 1.14 : 1.0;
+          const base = MUSIC_PLAYBACK_RATE_BY_MOOD[key] ?? 1.0;
+          el.playbackRate = isUnder1500 ? Math.min(1.22, base * 1.09) : base;
         } catch {
           // ignore
         }

@@ -42,63 +42,184 @@ export const DUELIST_TITLE_LABELS: Record<DuelistTitleId, string> = {
   seigneur_des_ombres: 'Maître du Royaume des Ombres',
 };
 
+export const ALL_UNIVERSE_ARENAS: ArenaSkinId[] = [
+  'pharaoh_sanctuary',
+  'kaibacorp_cyan',
+  'shadow_realm_void',
+  'battle_city_crimson',
+  'cyber_dome',
+  'nordic_frost',
+];
+
+export interface ArenaUniverseMeta {
+  id: ArenaSkinId;
+  name: string;
+  title: string;
+  universeTag: string;
+  universe: string;
+  shortDesc: string;
+  accentHex: string;
+  accent: string;
+  icon: string;
+  gradient: string;
+}
+
+export const ARENA_UNIVERSE_LABELS: Record<ArenaSkinId, ArenaUniverseMeta> = {
+  pharaoh_sanctuary: {
+    id: 'pharaoh_sanctuary',
+    name: 'Sanctuaire Égyptien Millénaire',
+    title: 'Sanctuaire Égyptien Millénaire',
+    universeTag: 'ÉGYPTE ANTIQUE · THÈBES',
+    universe: 'ÉGYPTE ANTIQUE · THÈBES',
+    shortDesc: 'Pyramides dorées, obélisques gravés, torches sacrées & Anneau Solaire',
+    accentHex: '#facc15',
+    accent: '#facc15',
+    icon: '𓂀',
+    gradient: 'from-yellow-600 via-amber-500 to-stone-950',
+  },
+  kaibacorp_cyan: {
+    id: 'kaibacorp_cyan',
+    name: 'Toit Tour KaibaCorp',
+    title: 'Toit Tour KaibaCorp',
+    universeTag: 'DOMINO CITY · SOLID-VISION',
+    universe: 'DOMINO CITY · SOLID-VISION',
+    shortDesc: 'Gratte-ciels néon, héliport Solid-Vision, pylônes & anneaux radar cyan',
+    accentHex: '#22d3ee',
+    accent: '#22d3ee',
+    icon: '◈',
+    gradient: 'from-cyan-700 via-sky-500 to-slate-950',
+  },
+  shadow_realm_void: {
+    id: 'shadow_realm_void',
+    name: 'Royaume des Ombres Abyssal',
+    title: 'Royaume des Ombres Abyssal',
+    universeTag: 'DIMENSION INTERDITE · YAMIs',
+    universe: 'DIMENSION INTERDITE · YAMIs',
+    shortDesc: 'Îles rocheuses flottantes, chaînes astrales & vortex dimensionnel violet',
+    accentHex: '#c084fc',
+    accent: '#c084fc',
+    icon: '☸',
+    gradient: 'from-purple-900 via-fuchsia-700 to-slate-950',
+  },
+  battle_city_crimson: {
+    id: 'battle_city_crimson',
+    name: 'Sanctuaire Draconique Volcanique',
+    title: 'Sanctuaire Draconique Volcanique',
+    universeTag: 'FORGE D’OBSIDIENNE · MAGMA',
+    universe: 'FORGE D’OBSIDIENNE · MAGMA',
+    shortDesc: 'Rivières de lave en fusion, crocs d’obsidienne & autel draconique ardent',
+    accentHex: '#f43f5e',
+    accent: '#f43f5e',
+    icon: '🜂',
+    gradient: 'from-rose-700 via-orange-600 to-stone-950',
+  },
+  cyber_dome: {
+    id: 'cyber_dome',
+    name: 'Citadelle Spatiale Cyber-Numérique',
+    title: 'Citadelle Spatiale Cyber-Numérique',
+    universeTag: 'ORBITE QUANTIQUE · NEXUS',
+    universe: 'ORBITE QUANTIQUE · NEXUS',
+    shortDesc: 'Station orbitale, hypercubes quantiques, lasers émeraude & nébuleuse',
+    accentHex: '#10b981',
+    accent: '#10b981',
+    icon: '⬡',
+    gradient: 'from-emerald-700 via-teal-500 to-slate-950',
+  },
+  nordic_frost: {
+    id: 'nordic_frost',
+    name: 'Temple Glacé Nordique d’Asgard',
+    title: 'Temple Glacé Nordique d’Asgard',
+    universeTag: 'BIFROST POLAIRE · ASGARD',
+    universe: 'BIFROST POLAIRE · ASGARD',
+    shortDesc: 'Cristaux de glace géants, piliers runiques & aurores boréales animées',
+    accentHex: '#38bdf8',
+    accent: '#38bdf8',
+    icon: '❄',
+    gradient: 'from-sky-600 via-indigo-500 to-slate-950',
+  },
+  millennium_gold: {
+    id: 'millennium_gold',
+    name: 'Colisée Classique du Millénaire',
+    title: 'Colisée Classique du Millénaire',
+    universeTag: 'ARÈNE CLASSIQUE · OR & LAPIS',
+    universe: 'ARÈNE CLASSIQUE · OR & LAPIS',
+    shortDesc: 'Tapis Master Duel gravé d’or égyptien et de lapis-lazuli royal',
+    accentHex: '#eab308',
+    accent: '#eab308',
+    icon: '▲',
+    gradient: 'from-amber-700 via-yellow-500 to-slate-950',
+  },
+};
+
 export const COSMETIC_SHOP_ITEMS: CosmeticShopItem[] = [
   {
-    id: 'arena_millennium_gold',
+    id: 'arena_pharaoh_sanctuary',
     kind: 'ARENA',
-    skinId: 'millennium_gold',
-    name: 'Colisée du Millénaire',
-    description: 'Tapis Master Duel gravé d’or égyptien et de lapis-lazuli.',
+    skinId: 'pharaoh_sanctuary',
+    name: 'Sanctuaire Égyptien Millénaire 3D',
+    description: 'Pyramides dorées, obélisques gravés, torches ardentes et Anneau Solaire.',
     costGems: 0,
-    previewGradient: 'from-amber-700 via-yellow-500 to-slate-950',
+    previewGradient: 'from-yellow-600 via-amber-500 to-stone-950',
+    badgeText: 'UNIVERS 3D',
   },
   {
     id: 'arena_kaibacorp_cyan',
     kind: 'ARENA',
     skinId: 'kaibacorp_cyan',
-    name: 'Tour KaibaCorp Solid-Vision',
-    description: 'Grille cybernétique cyan haute précision de Domino City.',
-    costGems: 350,
+    name: 'Toit Tour KaibaCorp 3D',
+    description: 'Gratte-ciels néon de Domino City, héliport et hologrammes Solid-Vision.',
+    costGems: 0,
     previewGradient: 'from-cyan-700 via-sky-500 to-slate-950',
-  },
-  {
-    id: 'arena_battle_city_crimson',
-    kind: 'ARENA',
-    skinId: 'battle_city_crimson',
-    name: 'Dirigeable Battle City',
-    description: 'Arène nocturne pourpre des finales de Battle City.',
-    costGems: 450,
-    previewGradient: 'from-rose-700 via-amber-500 to-slate-950',
+    badgeText: 'UNIVERS 3D',
   },
   {
     id: 'arena_shadow_realm_void',
     kind: 'ARENA',
     skinId: 'shadow_realm_void',
-    name: 'Royaume des Ombres 3D',
-    description: 'Dimension abyssale violette entourée de brume mystique et d’obélisques noirs.',
-    costGems: 550,
+    name: 'Royaume des Ombres Abyssal 3D',
+    description: 'Îles rocheuses flottantes, chaînes astrales et portail dimensionnel violet.',
+    costGems: 0,
     previewGradient: 'from-purple-900 via-fuchsia-700 to-slate-950',
-    badgeText: 'NOUVEAU 3D',
+    badgeText: 'UNIVERS 3D',
   },
   {
-    id: 'arena_pharaoh_sanctuary',
+    id: 'arena_battle_city_crimson',
     kind: 'ARENA',
-    skinId: 'pharaoh_sanctuary',
-    name: 'Sanctuaire Solaire d’Égypte 3D',
-    description: 'Temple sacré de Thèbes baigné d’or solaire et de hiéroglyphes ardents.',
-    costGems: 600,
-    previewGradient: 'from-yellow-600 via-amber-500 to-stone-950',
-    badgeText: 'NOUVEAU 3D',
+    skinId: 'battle_city_crimson',
+    name: 'Sanctuaire Draconique Volcanique 3D',
+    description: 'Rivières de lave en fusion, crocs d’obsidienne et braséros draconiques.',
+    costGems: 0,
+    previewGradient: 'from-rose-700 via-amber-500 to-slate-950',
+    badgeText: 'UNIVERS 3D',
   },
   {
     id: 'arena_cyber_dome',
     kind: 'ARENA',
     skinId: 'cyber_dome',
-    name: 'Dôme Cybernétique Néon 3D',
-    description: 'Laboratoire holographique expérimental à lasers émeraude et matrices 3D.',
-    costGems: 520,
+    name: 'Citadelle Spatiale Cyber-Numérique 3D',
+    description: 'Station orbitale quantique, hypercubes en rotation et nébuleuse stellaire.',
+    costGems: 0,
     previewGradient: 'from-emerald-700 via-teal-500 to-slate-950',
-    badgeText: 'NOUVEAU 3D',
+    badgeText: 'UNIVERS 3D',
+  },
+  {
+    id: 'arena_nordic_frost',
+    kind: 'ARENA',
+    skinId: 'nordic_frost',
+    name: 'Temple Glacé Nordique 3D',
+    description: 'Cristaux de glace géants, monolithes runiques et aurores boréales.',
+    costGems: 0,
+    previewGradient: 'from-sky-600 via-indigo-500 to-slate-950',
+    badgeText: 'UNIVERS 3D',
+  },
+  {
+    id: 'arena_millennium_gold',
+    kind: 'ARENA',
+    skinId: 'millennium_gold',
+    name: 'Colisée Classique du Millénaire',
+    description: 'Tapis Master Duel gravé d’or égyptien et de lapis-lazuli.',
+    costGems: 0,
+    previewGradient: 'from-amber-700 via-yellow-500 to-slate-950',
   },
   {
     id: 'sleeve_millennium_eye',
@@ -311,8 +432,9 @@ export function createInitialProfile(): PlayerProfile {
     extraDeck: [...STARTER_EXTRA_DECK],
     defeatedStoryIds: [],
     solvedPuzzleIds: [],
-    unlockedArenas: ['millennium_gold'],
-    equippedArena: 'millennium_gold',
+    unlockedArenas: ['millennium_gold', ...ALL_UNIVERSE_ARENAS],
+    equippedArena: 'pharaoh_sanctuary',
+    arenaSelectionMode: 'random',
     unlockedSleeves: ['millennium_eye'],
     equippedSleeve: 'millennium_eye',
     unlockedCompanions: ['none'],
@@ -412,6 +534,10 @@ export function loadProfile(): PlayerProfile {
         const existing = parsed.dailyQuests?.find((pq) => pq.id === baseQ.id);
         return existing ? { ...baseQ, ...existing } : baseQ;
       }),
+      unlockedArenas: Array.from(
+        new Set(['millennium_gold', ...ALL_UNIVERSE_ARENAS, ...(parsed.unlockedArenas ?? [])])
+      ),
+      arenaSelectionMode: parsed.arenaSelectionMode ?? 'random',
       replays: Array.isArray(parsed.replays) ? parsed.replays.slice(0, 12) : [],
     };
     const migrated = applyDevResourcesMigration(merged);
@@ -422,6 +548,44 @@ export function loadProfile(): PlayerProfile {
   } catch {
     return createInitialProfile();
   }
+}
+
+/**
+ * Picks the 3D Arena universe for a duel:
+ * - In 'random' mode (default), randomly picks one of the 6 major universes, avoiding immediate repeats.
+ * - In 'manual' mode, returns the player's equippedArena.
+ */
+export function resolveDuelArenaSkin(
+  profile: PlayerProfile,
+  rng: () => number = Math.random
+): { arenaSkin: ArenaSkinId; updatedProfile: PlayerProfile } {
+  const mode = profile.arenaSelectionMode ?? 'random';
+  if (mode === 'manual') {
+    return { arenaSkin: profile.equippedArena, updatedProfile: profile };
+  }
+  const pool = ALL_UNIVERSE_ARENAS.filter((a) => a !== profile.lastRandomArena);
+  const candidates = pool.length > 0 ? pool : ALL_UNIVERSE_ARENAS;
+  const chosen = candidates[Math.floor(rng() * candidates.length)] ?? 'pharaoh_sanctuary';
+  const updatedProfile: PlayerProfile = {
+    ...profile,
+    lastRandomArena: chosen,
+  };
+  saveProfile(updatedProfile);
+  return { arenaSkin: chosen, updatedProfile };
+}
+
+export function setArenaSelectionMode(
+  profile: PlayerProfile,
+  mode: 'random' | 'manual',
+  manualArena?: ArenaSkinId
+): PlayerProfile {
+  const next: PlayerProfile = {
+    ...profile,
+    arenaSelectionMode: mode,
+    equippedArena: manualArena ?? profile.equippedArena,
+  };
+  saveProfile(next);
+  return next;
 }
 
 export function incrementQuestProgress(

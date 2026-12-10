@@ -18,6 +18,8 @@ import {
 import { ART_ASSETS, getCard } from './game/cardDatabase';
 import { createInitialDuelState } from './game/duelEngine';
 import {
+  ALL_UNIVERSE_ARENAS,
+  ARENA_UNIVERSE_LABELS,
   COSMETIC_SHOP_ITEMS,
   DUELIST_TITLE_LABELS,
   buyOrEquipCosmetic,
@@ -25,11 +27,14 @@ import {
   incrementQuestProgress,
   loadProfile,
   recordDuelOutcome,
+  resolveDuelArenaSkin,
+  setArenaSelectionMode,
   updateProfileSettings,
 } from './game/economy';
 import { soundEngine } from './game/soundEngine';
 import { STORY_NODES } from './game/storyData';
 import {
+  ArenaSkinId,
   DuelPuzzleDef,
   DuelState,
   PlayerProfile,
@@ -87,6 +92,9 @@ export default function App() {
   const [sfxVol, setSfxVol] = useState(() => Math.round(soundEngine.getSfxVolumeScale() * 100));
   const [musicVol, setMusicVol] = useState(() => Math.round(soundEngine.getMusicVolumeScale() * 100));
   const [holoCurtain, setHoloCurtain] = useState<{ key: number; label: string } | null>(null);
+  const [hoveredTitleCard, setHoveredTitleCard] = useState<
+    'magicien_sombre' | 'dragon_blanc_yeux_bleus' | 'slifer_dragon_ciel'
+  >('dragon_blanc_yeux_bleus');
   const [isNarrowScreen, setIsNarrowScreen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
@@ -208,16 +216,21 @@ export default function App() {
     soundEngine.setMusicEnabled(profile.settings.musicEnabled);
   }, [profile.settings, isMobileMode]);
 
-  // Mirror state machine to document.body.dataset.state & support Enter/Space on TITLE
+  // Mirror state machine to document.body.dataset.state, manage Egyptian menu BGM, & support Enter/Space on TITLE
   useEffect(() => {
     document.body.dataset.state =
       view === 'TITLE' ? 'title' : view === 'DUEL' ? 'playing' : 'hub';
+
+    if (view !== 'DUEL') {
+      soundEngine.setCriticalLowLpState(false);
+      soundEngine.startMenuMusic();
+    }
 
     if (view !== 'TITLE') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        soundEngine.playHoloSummon(8, true);
+        soundEngine.playGameLaunch();
         setView('HUB');
       }
     };
@@ -229,9 +242,17 @@ export default function App() {
     setProfile((prev) => updateProfileSettings(prev, partial));
   };
 
+  // Pick arena skin according to Random vs Manual 6-Universe configuration
+  const pickNextDuelArena = (): ArenaSkinId => {
+    const resolved = resolveDuelArenaSkin(profile);
+    setProfile(resolved.updatedProfile);
+    return resolved.arenaSkin;
+  };
+
   // Start Quick Duel vs Seto Kaiba / Classic Rival
   const startQuickDuel = () => {
-    soundEngine.playHoloSummon(8, true);
+    soundEngine.playGameLaunch();
+    const chosenArena = pickNextDuelArena();
     const rival = STORY_NODES[3]; // Seto Kaiba Classic Deck
     const initial = createInitialDuelState({
       playerName: profile.duelistName,
@@ -242,7 +263,7 @@ export default function App() {
       opponentDeck: rival.deckIds,
       opponentExtraDeck: rival.extraDeckIds,
       mode: 'QUICK',
-      arenaSkin: profile.equippedArena,
+      arenaSkin: chosenArena,
     });
     setActiveStoryNode(null);
     setActivePuzzle(null);
@@ -250,11 +271,15 @@ export default function App() {
     setIsDraftDuel(false);
     setMpState(null);
     setActiveDuel(initial);
-    navigateWithHoloCurtain('DUEL', 'LANCEMENT DUEL 3D SOLID-VISION');
+    navigateWithHoloCurtain(
+      'DUEL',
+      `UNIVERS 3D : ${ARENA_UNIVERSE_LABELS[chosenArena]?.title.toUpperCase() ?? 'COLISÉE 3D'}`
+    );
   };
 
   // Start Story Chapter Duel
   const startStoryDuel = (node: StoryDuelistNode) => {
+    const chosenArena = pickNextDuelArena();
     const initial = createInitialDuelState({
       playerName: profile.duelistName,
       playerDeck: profile.activeDeck,
@@ -266,7 +291,7 @@ export default function App() {
       mode: 'STORY',
       storyNodeId: node.id,
       specialRule: node.specialRule,
-      arenaSkin: profile.equippedArena,
+      arenaSkin: chosenArena,
     });
     setActiveStoryNode(node);
     setActivePuzzle(null);
@@ -279,7 +304,8 @@ export default function App() {
 
   // Start 1-Turn Duel Puzzle
   const startPuzzleDuel = (puzzle: DuelPuzzleDef) => {
-    const initial = puzzle.buildState(profile.duelistName, profile.equippedArena);
+    const chosenArena = pickNextDuelArena();
+    const initial = puzzle.buildState(profile.duelistName, chosenArena);
     setActiveStoryNode(null);
     setActivePuzzle(puzzle);
     setActiveTournamentMatch(null);
@@ -291,6 +317,7 @@ export default function App() {
 
   // Start Sealed Draft Duel
   const startDraftDuel = (draftMain: string[], draftExtra: string[]) => {
+    const chosenArena = pickNextDuelArena();
     const rival = STORY_NODES[1];
     const initial = createInitialDuelState({
       playerName: profile.duelistName,
@@ -301,7 +328,7 @@ export default function App() {
       opponentDeck: rival.deckIds,
       opponentExtraDeck: rival.extraDeckIds,
       mode: 'DRAFT',
-      arenaSkin: profile.equippedArena,
+      arenaSkin: chosenArena,
     });
     setActiveStoryNode(null);
     setActivePuzzle(null);
@@ -314,6 +341,7 @@ export default function App() {
 
   // Start Battle City Tournament Match
   const startTournamentMatch = (match: TournamentMatchInfo) => {
+    const chosenArena = pickNextDuelArena();
     const initial = createInitialDuelState({
       playerName: profile.duelistName,
       playerDeck: profile.activeDeck,
@@ -323,7 +351,7 @@ export default function App() {
       opponentDeck: match.opponentDeck,
       opponentExtraDeck: match.opponentExtraDeck,
       mode: 'TOURNAMENT',
-      arenaSkin: profile.equippedArena,
+      arenaSkin: chosenArena,
     });
     setActiveStoryNode(null);
     setActivePuzzle(null);
@@ -551,7 +579,6 @@ export default function App() {
           onOpenReplays={() => setShowReplays(true)}
         />
       )}
-      <AnimatePresence>
       {/* VIEW 1: NEO-EGYPTIAN & KAIBACORP ANIMATED TITLE SCREEN */}
       {view === 'TITLE' && (
         <motion.div
@@ -579,14 +606,34 @@ export default function App() {
             initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 px-6 sm:px-10 py-5 flex items-center justify-between gap-3"
+            className="relative z-10 px-6 sm:px-10 py-4 bg-[#070b16]/80 border-b border-amber-500/30 flex items-center justify-between gap-3"
           >
-            <div className="font-display text-xs sm:text-sm font-bold tracking-[0.25em] text-amber-300 uppercase">
-              KAIBACORP · SOLID-VISION DUEL SYSTEM
-            </div>
             <div className="flex items-center gap-3">
-              <div className="hidden sm:block font-mono-num text-xs text-cyan-300">
-                ÉDITION DUEL MONSTERS CLASSIQUE
+              {/* Animated Mini Audio Equalizer */}
+              <div
+                data-testid="title-telemetry-eq"
+                aria-hidden="true"
+                className="flex items-end gap-0.5 h-3.5 px-1.5 py-0.5 rounded bg-slate-950/90 border border-amber-500/40"
+              >
+                <span className="w-0.5 h-2 bg-amber-400 animate-pulse" />
+                <span className="w-0.5 h-3 bg-cyan-400 animate-bounce" />
+                <span className="w-0.5 h-1.5 bg-amber-300 animate-pulse" />
+                <span className="w-0.5 h-2.5 bg-cyan-300 animate-bounce" />
+              </div>
+              <div className="font-display text-xs sm:text-sm font-bold tracking-[0.22em] text-amber-300 uppercase">
+                KAIBACORP · SOLID-VISION DUEL SYSTEM
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <div
+                data-testid="title-catalog-telemetry"
+                className="hidden md:flex items-center gap-2 px-3 py-1 rounded-lg bg-[#0b1326]/90 border border-cyan-500/40 font-mono-num text-[11px] text-cyan-200"
+              >
+                <span className="text-amber-300 font-bold">150+ CARTES</span>
+                <span className="text-slate-600">•</span>
+                <span>6 ARÈNES 3D</span>
+                <span className="text-slate-600">•</span>
+                <span className="text-emerald-300">6 OST ÉPIQUES</span>
               </div>
               <button
                 type="button"
@@ -613,16 +660,49 @@ export default function App() {
             </div>
           </motion.header>
 
-          <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 text-center max-w-5xl mx-auto gap-5 py-6">
-            {/* Levitating Golden Millennium Puzzle Emblem */}
+          <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 text-center max-w-5xl mx-auto gap-4 py-4">
+            {/* Levitating Golden Millennium Puzzle Emblem + Dual Rotating Hieroglyphic Astral Halo */}
             <motion.div
               initial={{ opacity: 0, scale: 0.5, y: -24 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               transition={{ type: 'spring', stiffness: 260, damping: 18, delay: 0.08 }}
-              className="relative flex flex-col items-center justify-center"
+              className="relative flex flex-col items-center justify-center py-2"
             >
-              <div className="pointer-events-none absolute w-24 h-24 rounded-full bg-amber-400/20 blur-xl animate-pack-aura" />
-              <div className="animate-levitate">
+              <div className="pointer-events-none absolute w-32 h-32 rounded-full bg-amber-400/20 blur-xl animate-pack-aura" />
+              {/* Dual Rotating Hieroglyphic Astral Halo */}
+              <svg
+                data-testid="title-astral-halo"
+                viewBox="0 0 160 160"
+                className="pointer-events-none absolute w-28 h-28 sm:w-32 sm:h-32 opacity-85 animate-[spin_26s_linear_infinite]"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="80"
+                  cy="80"
+                  r="72"
+                  fill="none"
+                  stroke="#facc15"
+                  strokeWidth="1.2"
+                  strokeDasharray="6 4 2 4"
+                />
+                <circle
+                  cx="80"
+                  cy="80"
+                  r="58"
+                  fill="none"
+                  stroke="#22d3ee"
+                  strokeWidth="1"
+                  strokeDasharray="10 6"
+                />
+                <polygon
+                  points="80,10 95,42 130,42 102,62 112,95 80,75 48,95 58,62 30,42 65,42"
+                  fill="none"
+                  stroke="#facc15"
+                  strokeOpacity="0.35"
+                  strokeWidth="1"
+                />
+              </svg>
+              <div className="animate-levitate relative z-10">
                 <svg
                   viewBox="0 0 120 110"
                   className="w-16 h-14 drop-shadow-[0_0_26px_rgba(250,204,21,0.72)]"
@@ -648,35 +728,74 @@ export default function App() {
               </div>
             </motion.div>
 
-            {/* Iconic 3-Card Animated Fan Showcase with Hover Spring Lift */}
-            <div className="flex items-end justify-center -space-x-6 sm:-space-x-4 mb-1">
-              <motion.div
-                initial={{ opacity: 0, x: -70, y: 40, rotate: -26 }}
-                animate={{ opacity: 0.96, x: 0, y: 12, rotate: -12 }}
-                whileHover={{ y: -12, rotate: -6, scale: 1.08, zIndex: 30 }}
-                transition={{ type: 'spring', stiffness: 250, damping: 20, delay: 0.16 }}
+            {/* Iconic 3-Card Animated Fan Showcase with Interactive Lore Tag */}
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex items-end justify-center -space-x-6 sm:-space-x-4 mb-1">
+                <motion.div
+                  initial={{ opacity: 0, x: -70, y: 40, rotate: -26 }}
+                  animate={{ opacity: 0.96, x: 0, y: 12, rotate: -12 }}
+                  whileHover={{ y: -12, rotate: -6, scale: 1.08, zIndex: 30 }}
+                  transition={{ type: 'spring', stiffness: 250, damping: 20, delay: 0.16 }}
+                  onMouseEnter={() => setHoveredTitleCard('magicien_sombre')}
+                >
+                  <CardVisual
+                    card={getCard('magicien_sombre')}
+                    size="sm"
+                    selected={hoveredTitleCard === 'magicien_sombre'}
+                  />
+                </motion.div>
+                <motion.div
+                  initial={{ opacity: 0, y: 55, scale: 0.78 }}
+                  animate={{ opacity: 1, y: 0, scale: 1.12 }}
+                  whileHover={{ y: -16, scale: 1.18, zIndex: 30 }}
+                  transition={{ type: 'spring', stiffness: 260, damping: 18, delay: 0.24 }}
+                  className="z-10"
+                  onMouseEnter={() => setHoveredTitleCard('dragon_blanc_yeux_bleus')}
+                >
+                  <div className="animate-levitate-gentle">
+                    <CardVisual
+                      card={getCard('dragon_blanc_yeux_bleus')}
+                      size="sm"
+                      selected={hoveredTitleCard === 'dragon_blanc_yeux_bleus'}
+                    />
+                  </div>
+                </motion.div>
+                <motion.div
+                  initial={{ opacity: 0, x: 70, y: 40, rotate: 26 }}
+                  animate={{ opacity: 0.96, x: 0, y: 12, rotate: 12 }}
+                  whileHover={{ y: -12, rotate: 6, scale: 1.08, zIndex: 30 }}
+                  transition={{ type: 'spring', stiffness: 250, damping: 20, delay: 0.32 }}
+                  onMouseEnter={() => setHoveredTitleCard('slifer_dragon_ciel')}
+                >
+                  <CardVisual
+                    card={getCard('slifer_dragon_ciel')}
+                    size="sm"
+                    selected={hoveredTitleCard === 'slifer_dragon_ciel'}
+                  />
+                </motion.div>
+              </div>
+
+              {/* Dynamic Legendary Card Lore Banner */}
+              <div
+                data-testid="title-card-lore-banner"
+                className="px-4 py-1.5 rounded-xl bg-[#0c1528]/90 border border-amber-400/45 shadow-[0_0_20px_rgba(250,204,21,0.18)] flex items-center gap-2 text-xs"
               >
-                <CardVisual card={getCard('magicien_sombre')} size="sm" />
-              </motion.div>
-              <motion.div
-                initial={{ opacity: 0, y: 55, scale: 0.78 }}
-                animate={{ opacity: 1, y: 0, scale: 1.12 }}
-                whileHover={{ y: -16, scale: 1.18, zIndex: 30 }}
-                transition={{ type: 'spring', stiffness: 260, damping: 18, delay: 0.24 }}
-                className="z-10"
-              >
-                <div className="animate-levitate-gentle">
-                  <CardVisual card={getCard('dragon_blanc_yeux_bleus')} size="sm" selected />
-                </div>
-              </motion.div>
-              <motion.div
-                initial={{ opacity: 0, x: 70, y: 40, rotate: 26 }}
-                animate={{ opacity: 0.96, x: 0, y: 12, rotate: 12 }}
-                whileHover={{ y: -12, rotate: 6, scale: 1.08, zIndex: 30 }}
-                transition={{ type: 'spring', stiffness: 250, damping: 20, delay: 0.32 }}
-              >
-                <CardVisual card={getCard('slifer_dragon_ciel')} size="sm" />
-              </motion.div>
+                <span className="font-display font-black text-amber-300 uppercase">
+                  {hoveredTitleCard === 'magicien_sombre'
+                    ? 'Magicien Sombre (ATK 2500 / DEF 2100)'
+                    : hoveredTitleCard === 'slifer_dragon_ciel'
+                      ? 'Slifer, le Dragon du Ciel (Dieu Égyptien · ATK X000)'
+                      : 'Dragon Blanc aux Yeux Bleus (ATK 3000 / DEF 2500)'}
+                </span>
+                <span className="text-slate-500 hidden sm:inline">—</span>
+                <span className="text-cyan-200 hidden sm:inline">
+                  {hoveredTitleCard === 'magicien_sombre'
+                    ? 'Attaque 3D : Magie Noire Absolue & Sceau du Pharaon'
+                    : hoveredTitleCard === 'slifer_dragon_ciel'
+                      ? 'Attaque 3D : Foudre Rugissante & Appel Divin Tour 4+'
+                      : 'Attaque 3D : Destruction Éclatante KaibaCorp'}
+                </span>
+              </div>
             </div>
 
             <motion.div
@@ -684,11 +803,11 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.5, delay: 0.34, ease: [0.16, 1, 0.3, 1] }}
             >
-              <h1 className="font-display text-4xl sm:text-6xl font-black tracking-tight text-transparent bg-clip-text bg-gradient-to-b from-[#fef08a] via-[#eab308] to-[#b45309] drop-shadow-[0_4px_24px_rgba(234,179,8,0.35)]">
+              <h1 className="font-display text-4xl sm:text-6xl font-black tracking-tight title-metal-gold">
                 YU-GI-OH! HOLO-NEXUS
               </h1>
-              <p className="mt-3 text-sm sm:text-base text-slate-200 max-w-2xl mx-auto leading-relaxed">
-                Vraies cartes officielles Duel Monsters, plateau Master Duel 3D avec hologrammes translucides, Drag & Drop complet, Chaînes interactives, Dieux Égyptiens, Exodia, Draft Scellé et Tournoi Battle City.
+              <p className="mt-2.5 text-sm sm:text-base text-slate-200 max-w-2xl mx-auto leading-relaxed">
+                Vraies cartes officielles Duel Monsters, plateau Master Duel 3D avec 6 univers d’arènes, hologrammes sculptés, compteur LP psychique, cérémonies 4 actes et Tournoi Battle City.
               </p>
             </motion.div>
 
@@ -704,7 +823,7 @@ export default function App() {
                 whileHover={{ scale: 1.05, y: -2 }}
                 whileTap={{ scale: 0.96 }}
                 onClick={() => {
-                  soundEngine.playHoloSummon(8, true);
+                  soundEngine.playGameLaunch();
                   setView('HUB');
                 }}
                 className="btn-holo-sheen px-8 py-3.5 rounded-xl bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 hover:brightness-110 text-slate-950 font-display text-base font-black tracking-wide flex items-center gap-2.5 shadow-[0_0_34px_rgba(234,179,8,0.5)] cursor-pointer"
@@ -742,9 +861,13 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ delay: 0.6 }}
-            className="relative z-10 px-6 py-4 text-center text-xs text-slate-400"
+            className="relative z-10 px-6 py-3.5 bg-[#070b16]/80 border-t border-slate-800/80 text-center text-xs text-slate-400 flex flex-wrap items-center justify-center gap-3"
           >
-            Système Solid-Vision 3D · Appuyez sur Entrée pour lancer · Yugi, Kaiba, Joey, Exodia & Les 3 Dieux Égyptiens
+            <span>Entrée / Espace : Lancer</span>
+            <span>·</span>
+            <span>F : Plein Écran</span>
+            <span>·</span>
+            <span>Double-Clic Carte en Duel : Zoom Hologramme 3D</span>
           </motion.footer>
         </motion.div>
       )}
@@ -947,6 +1070,38 @@ export default function App() {
                     Mode Histoire & Puzzles
                   </motion.button>
                 </div>
+
+                {/* Duelist Tactical Record Strip (Element 3) */}
+                <div
+                  data-testid="hub-tactical-record"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80"
+                >
+                  <div className="px-3 py-1.5 rounded-lg bg-[#091224]/90 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase font-display">Bilan Duels</div>
+                    <div className="font-mono-num text-xs font-bold text-emerald-300">
+                      {profile.wins} V <span className="text-slate-500">/</span>{' '}
+                      <span className="text-rose-300">{profile.losses} D</span>
+                    </div>
+                  </div>
+                  <div className="px-3 py-1.5 rounded-lg bg-[#091224]/90 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase font-display">Puissance Max</div>
+                    <div className="font-mono-num text-xs font-bold text-amber-300">
+                      {Math.max(3000, ...featuredCards.map((c) => c.atk ?? 0)).toLocaleString('fr-FR')} ATK
+                    </div>
+                  </div>
+                  <div className="px-3 py-1.5 rounded-lg bg-[#091224]/90 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase font-display">Coupes Battle City</div>
+                    <div className="font-mono-num text-xs font-bold text-cyan-300">
+                      {profile.tournamentWins} Trophée{profile.tournamentWins > 1 ? 's' : ''}
+                    </div>
+                  </div>
+                  <div className="px-3 py-1.5 rounded-lg bg-[#091224]/90 border border-slate-800">
+                    <div className="text-[10px] text-slate-400 uppercase font-display">Carte Maîtresse</div>
+                    <div className="font-display text-xs font-bold text-amber-200 truncate">
+                      {featuredCards[0]?.name ?? 'Dragon Blanc'}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* Active Deck Real-Art Animated Fan Showcase */}
@@ -1027,61 +1182,106 @@ export default function App() {
               data-testid="hub-battle-city-cosmetics"
               className="grid grid-cols-1 lg:grid-cols-[1.15fr_1fr] gap-5"
             >
-              {/* Quick 3D Arena Selector (6 Arenas including Royaume des Ombres, Sanctuaire Solaire & Dôme Cybernétique) */}
+              {/* Quick 3D Multi-Universe Arena Selector (Random by default + Manual choice across 6 distinct universes) */}
               <div className="kaiba-panel rounded-2xl p-4 flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="font-display text-sm sm:text-base font-black text-amber-300">
-                      Arènes 3D Solid-Vision & Cosmétiques Déblocables
+                      6 Univers d’Arènes 3D Solid-Vision (Rotation Aléatoire ou Choix Manuel)
                     </h3>
                     <p className="text-[11px] text-slate-300">
-                      Équipez ou débloquez instantanément votre environnement 3D pour le prochain duel
+                      Chaque duel charge une architecture 3D complète (pyramides, gratte-ciels KaibaCorp, îles des Ombres, volcan, station orbitale ou temple boréal)
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => navigateWithHoloCurtain('SHOP')}
-                    className="px-2.5 py-1 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-300/60 text-[11px] font-display font-bold text-amber-200 cursor-pointer whitespace-nowrap"
-                  >
-                    Tout voir
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="arena-mode-random"
+                      onClick={() => {
+                        soundEngine.playMechanicalClick(1.12);
+                        setProfile((prev) => setArenaSelectionMode(prev, 'random'));
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-display font-bold cursor-pointer transition-all ${
+                        (profile.arenaSelectionMode ?? 'random') === 'random'
+                          ? 'bg-amber-400 text-slate-950 border-amber-200 shadow-[0_0_14px_rgba(250,204,21,0.45)]'
+                          : 'bg-[#0b1326] text-slate-300 border-slate-700 hover:border-amber-400/60'
+                      }`}
+                    >
+                      🎲 Aléatoire (Défaut)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="arena-mode-manual"
+                      onClick={() => {
+                        soundEngine.playMechanicalClick(1.12);
+                        setProfile((prev) => setArenaSelectionMode(prev, 'manual'));
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-display font-bold cursor-pointer transition-all ${
+                        profile.arenaSelectionMode === 'manual'
+                          ? 'bg-cyan-400 text-slate-950 border-cyan-200 shadow-[0_0_14px_rgba(34,211,238,0.45)]'
+                          : 'bg-[#0b1326] text-slate-300 border-slate-700 hover:border-cyan-400/60'
+                      }`}
+                    >
+                      🎯 Choix Manuel
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {COSMETIC_SHOP_ITEMS.filter((i) => i.kind === 'ARENA').map((arenaItem) => {
-                    const owned = profile.unlockedArenas.includes(arenaItem.skinId as never);
-                    const equipped = profile.equippedArena === arenaItem.skinId;
-                    const canAfford = profile.gems >= arenaItem.costGems;
+                  {ALL_UNIVERSE_ARENAS.map((skinId) => {
+                    const info = ARENA_UNIVERSE_LABELS[skinId];
+                    const isEquipped = profile.equippedArena === skinId;
+                    const isRandomMode = (profile.arenaSelectionMode ?? 'random') === 'random';
+                    const accentBarBySkin: Record<ArenaSkinId, string> = {
+                      millennium_gold: 'from-amber-400 via-yellow-300 to-orange-500',
+                      pharaoh_sanctuary: 'from-amber-400 via-yellow-300 to-orange-500',
+                      kaibacorp_cyan: 'from-cyan-400 via-sky-300 to-blue-500',
+                      shadow_realm_void: 'from-purple-400 via-fuchsia-400 to-indigo-600',
+                      battle_city_crimson: 'from-rose-500 via-orange-400 to-red-600',
+                      cyber_dome: 'from-emerald-400 via-teal-300 to-cyan-500',
+                      nordic_frost: 'from-sky-300 via-cyan-200 to-indigo-400',
+                    };
                     return (
                       <button
-                        key={arenaItem.id}
+                        key={skinId}
                         type="button"
-                        data-testid={`hub-arena-${arenaItem.skinId}`}
-                        disabled={!owned && !canAfford}
+                        data-testid={`hub-arena-${skinId}`}
                         onClick={() => {
-                          const next = buyOrEquipCosmetic(profile, arenaItem);
-                          if (next) {
-                            soundEngine.playMechanicalClick(1.14);
-                            setProfile(next);
-                          }
+                          soundEngine.playMechanicalClick(1.14);
+                          setProfile((prev) =>
+                            setArenaSelectionMode(prev, 'manual', skinId)
+                          );
                         }}
-                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
-                          equipped
-                            ? 'bg-gradient-to-br from-amber-500/25 to-[#0c162b] border-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.3)]'
-                            : owned
-                              ? 'bg-[#0b1326] hover:border-cyan-400/70 border-slate-700'
-                              : 'bg-[#080d1a]/80 hover:border-amber-400/50 border-slate-800 disabled:opacity-45'
+                        className={`relative overflow-hidden p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-1 ${
+                          !isRandomMode && isEquipped
+                            ? 'bg-gradient-to-br from-cyan-500/25 to-[#0c162b] border-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.35)]'
+                            : isRandomMode
+                              ? 'bg-gradient-to-br from-amber-500/15 to-[#0b1326] border-amber-400/50 hover:border-amber-300'
+                              : 'bg-[#0b1326] hover:border-cyan-400/70 border-slate-700'
                         }`}
                       >
-                        <div className="font-display text-xs font-bold text-white truncate">
-                          {arenaItem.name.replace(' 3D', '')}
+                        <div
+                          className={`pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${accentBarBySkin[skinId]}`}
+                        />
+                        <div className="flex items-center justify-between gap-1 pt-0.5">
+                          <span className="font-display text-xs font-bold text-white truncate">
+                            {info.title}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 font-mono-num text-[9px] text-amber-300 shrink-0">
+                            {info.universeTag}
+                          </span>
                         </div>
-                        <div className="text-[10px] font-mono-num">
-                          {equipped ? (
-                            <span className="text-emerald-300 font-bold">● ARÈNE ACTIVE</span>
-                          ) : owned ? (
-                            <span className="text-cyan-300">Équiper 3D</span>
+                        <div className="text-[10px] text-slate-300 truncate">
+                          {info.shortDesc}
+                        </div>
+                        <div className="text-[10px] font-mono-num mt-0.5">
+                          {isRandomMode ? (
+                            <span className="text-amber-300 font-bold">
+                              🎲 Rotation Aléatoire (Cliquer = Fixer)
+                            </span>
+                          ) : isEquipped ? (
+                            <span className="text-emerald-300 font-bold">● ARÈNE VERROUILLÉE</span>
                           ) : (
-                            <span className="text-amber-300">Débloquer ({arenaItem.costGems} G)</span>
+                            <span className="text-cyan-300">Sélectionner cet univers</span>
                           )}
                         </div>
                       </button>
@@ -1090,7 +1290,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Battle City Daily & 3D Hologram Quests Tracker */}
+              {/* Battle City Daily & 3D Hologram Quests Tracker with Visual Progress Bars */}
               <div className="kaiba-panel rounded-2xl p-4 flex flex-col gap-2.5">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-sm sm:text-base font-black text-cyan-200">
@@ -1103,35 +1303,50 @@ export default function App() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {profile.dailyQuests.slice(0, 4).map((q) => {
                     const done = q.progress >= q.target;
+                    const pct = Math.min(100, Math.round((q.progress / Math.max(1, q.target)) * 100));
                     return (
                       <div
                         key={q.id}
-                        className="p-2.5 rounded-xl bg-[#091122] border border-slate-800 flex items-center justify-between gap-2"
+                        className="p-2.5 rounded-xl bg-[#091122] border border-slate-800 flex flex-col justify-between gap-1.5"
                       >
-                        <div className="min-w-0">
-                          <div className="font-display text-[11px] font-bold text-white truncate">
-                            {q.title}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-display text-[11px] font-bold text-white truncate">
+                              {q.title}
+                            </div>
+                            <div className="font-mono-num text-[10px] text-cyan-300">
+                              {q.progress}/{q.target} · +{q.rewardGems} Gemmes
+                            </div>
                           </div>
-                          <div className="font-mono-num text-[10px] text-cyan-300">
-                            {q.progress}/{q.target} · +{q.rewardGems} Gemmes
-                          </div>
+                          {done && !q.claimed ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundEngine.playPackReveal('SR');
+                                setProfile((prev) => claimQuest(prev, q.id));
+                              }}
+                              className="px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-[10px] font-black cursor-pointer shrink-0 shadow-[0_0_10px_rgba(250,204,21,0.5)]"
+                            >
+                              Récupérer
+                            </button>
+                          ) : (
+                            <span className="text-[10px] font-mono-num text-slate-400 shrink-0">
+                              {q.claimed ? '✓ Ok' : `${pct}%`}
+                            </span>
+                          )}
                         </div>
-                        {done && !q.claimed ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              soundEngine.playPackReveal('SR');
-                              setProfile((prev) => claimQuest(prev, q.id));
-                            }}
-                            className="px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-[10px] font-black cursor-pointer shrink-0"
-                          >
-                            Récupérer
-                          </button>
-                        ) : (
-                          <span className="text-[10px] font-mono-num text-slate-400 shrink-0">
-                            {q.claimed ? '✓ Ok' : `${Math.round((q.progress / q.target) * 100)}%`}
-                          </span>
-                        )}
+                        <div className="w-full h-1.5 rounded-full bg-slate-900 border border-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-300 ${
+                              q.claimed
+                                ? 'bg-emerald-400'
+                                : done
+                                  ? 'bg-amber-400 animate-pulse'
+                                  : 'bg-gradient-to-r from-cyan-400 to-amber-300'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
                       </div>
                     );
                   })}
@@ -1163,7 +1378,6 @@ export default function App() {
           </main>
         </motion.div>
       )}
-      </AnimatePresence>
 
       {/* =================================================================== */}
       {/* GLOBAL ANIMATED MODAL: SETTINGS & ACCESSIBILITY (Pilier 08) */}

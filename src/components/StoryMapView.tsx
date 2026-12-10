@@ -17,6 +17,7 @@ import { FACTION_META } from '../game/economy';
 import { soundEngine } from '../game/soundEngine';
 import { DUEL_PUZZLES, STORY_NODES } from '../game/storyData';
 import { DuelPuzzleDef, FactionId, PlayerProfile, StoryDuelistNode } from '../game/types';
+import { CardArtwork } from './CardArtwork';
 import { CardVisual } from './CardVisual';
 import { MenuAmbientBackdrop } from './MenuAmbientBackdrop';
 
@@ -41,6 +42,12 @@ export function StoryMapView({
 
   const unlockedSelected = isNodeUnlocked(selectedNode);
   const defeatedSelected = profile.defeatedStoryIds.includes(selectedNode.id);
+  const totalCompletionPct = Math.round(
+    ((profile.defeatedStoryIds.length + profile.solvedPuzzleIds.length) /
+      (STORY_NODES.length + DUEL_PUZZLES.length)) *
+      100
+  );
+  const selectedStarRating = '★'.repeat(Math.min(5, Math.max(1, selectedNode.chapter)));
 
   return (
     <div
@@ -53,10 +60,18 @@ export function StoryMapView({
       {/* Page Sub-Header */}
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-4 px-6 pt-5 pb-1 max-w-[1440px] w-full mx-auto">
         <div>
-          <h1 className="font-display text-xl sm:text-2xl font-black text-amber-300">
-            Mode Histoire — Royaume des Duellistes & Battle City
-          </h1>
-          <p className="text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-xl sm:text-2xl font-black text-amber-300">
+              Mode Histoire — Royaume des Duellistes & Battle City
+            </h1>
+            <span
+              data-testid="story-completion-badge"
+              className="px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/70 font-mono-num text-xs font-black text-amber-300"
+            >
+              COMPLÉTION {totalCompletionPct}%
+            </span>
+          </div>
+          <p className="text-xs text-slate-300 mt-0.5">
             Progression : {profile.defeatedStoryIds.length}/{STORY_NODES.length} Duellistes ·{' '}
             {profile.solvedPuzzleIds.length}/{DUEL_PUZZLES.length} Duel Puzzles résolus
           </p>
@@ -103,7 +118,7 @@ export function StoryMapView({
                 : 'border-cyan-400/50 bg-gradient-to-br from-[#122645] via-[#1b365d] to-[#2e2412]'
             }`}
           >
-            {/* Stylized Domino City & Duelist Kingdom SVG Grid */}
+            {/* Stylized Domino City & Duelist Kingdom SVG Grid + KaibaCorp Radar Sweep */}
             <svg
               viewBox="0 0 1000 560"
               className="absolute inset-0 w-full h-full pointer-events-none"
@@ -119,17 +134,58 @@ export function StoryMapView({
                     strokeWidth="1"
                   />
                 </pattern>
+                <radialGradient id="kaibaRadarGlow" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.22" />
+                  <stop offset="65%" stopColor="#22d3ee" stopOpacity="0.06" />
+                  <stop offset="100%" stopColor="#22d3ee" stopOpacity="0" />
+                </radialGradient>
               </defs>
               <rect width="1000" height="560" fill="url(#map-grid)" />
+              {/* Topographic Radar Contour Rings & Rotating KaibaCorp Radar Sweep */}
+              <circle cx="510" cy="285" r="245" fill="url(#kaibaRadarGlow)" stroke="#38bdf8" strokeOpacity="0.18" strokeDasharray="6 8" />
+              <circle cx="510" cy="285" r="355" fill="none" stroke="#eab308" strokeOpacity="0.14" strokeDasharray="10 12" />
+              <g
+                data-testid="story-map-radar-sweep"
+                transform="translate(510, 285)"
+                className="origin-center animate-[spin_18s_linear_infinite]"
+              >
+                <line x1="0" y1="0" x2="0" y2="-245" stroke="#22d3ee" strokeWidth="2" strokeOpacity="0.45" />
+                <path d="M 0 0 L 0 -245 A 245 245 0 0 1 85 -229 Z" fill="#22d3ee" fillOpacity="0.12" />
+              </g>
               {/* Island & Coastline Silhouettes */}
               <path
                 d="M 80 420 Q 170 290 340 240 T 620 150 T 910 210 L 940 440 Q 740 490 500 450 T 110 470 Z"
                 fill={isNightMode ? '#101d36' : '#1b3554'}
-                fillOpacity="0.65"
+                fillOpacity="0.68"
                 stroke="#eab308"
-                strokeOpacity="0.4"
-                strokeWidth="2"
+                strokeOpacity="0.45"
+                strokeWidth="2.2"
               />
+              {/* Inner Topographic Elevation Line */}
+              <path
+                d="M 145 395 Q 235 300 375 255 T 615 185 T 855 235 L 875 405 Q 705 445 500 415 T 165 425 Z"
+                fill="none"
+                stroke="#22d3ee"
+                strokeOpacity="0.22"
+                strokeWidth="1.2"
+                strokeDasharray="5 5"
+              />
+              {/* Engraved Regional Cartography Labels */}
+              <text x="155" y="438" fill="#94a3b8" fillOpacity="0.55" fontSize="10" fontWeight="700" letterSpacing="3">
+                ÎLE DU ROYAUME DES DUELLISTES
+              </text>
+              <text x="450" y="132" fill="#38bdf8" fillOpacity="0.55" fontSize="10" fontWeight="700" letterSpacing="3">
+                BAIE DE DOMINO CITY &amp; TOUR KAIBACORP
+              </text>
+              <text x="655" y="476" fill="#facc15" fillOpacity="0.55" fontSize="10" fontWeight="700" letterSpacing="3">
+                CITADELLE DIRIGEABLE BATTLE CITY
+              </text>
+              {/* Stylized Compass Rose in Bottom-Right Corner */}
+              <g transform="translate(932, 496)" opacity="0.65">
+                <circle cx="0" cy="0" r="26" fill="#070e1c" stroke="#eab308" strokeWidth="1.2" />
+                <polygon points="0,-22 5,-5 22,0 5,5 0,22 -5,5 -22,0 -5,-5" fill="#eab308" fillOpacity="0.35" stroke="#fde047" strokeWidth="1" />
+                <text x="0" y="-28" textAnchor="middle" fill="#fde047" fontSize="8" fontWeight="800">N</text>
+              </g>
               {/* Route connecting Story Nodes with animated energy stream */}
               {STORY_NODES.slice(0, -1).map((node, idx) => {
                 const next = STORY_NODES[idx + 1];
@@ -173,11 +229,13 @@ export function StoryMapView({
               </span>
             </div>
 
-            {/* 5 Animated Story Node Pins */}
+            {/* 5 Animated Story Node Pins with Portrait Medallions */}
             {STORY_NODES.map((node, idx) => {
               const unlocked = isNodeUnlocked(node);
               const defeated = profile.defeatedStoryIds.includes(node.id);
               const active = !selectedPuzzle && selectedNode.id === node.id;
+              const isBoss = node.chapter >= 5;
+              const avatarCard = getCard(node.avatarCardId);
 
               return (
                 <motion.button
@@ -200,34 +258,42 @@ export function StoryMapView({
                 >
                   <div className="relative flex items-center justify-center">
                     {unlocked && !defeated && (
-                      <span className="pointer-events-none absolute inset-0 rounded-full border-2 border-amber-400/75 animate-beacon-ring" />
+                      <span className="pointer-events-none absolute -inset-1.5 rounded-full border-2 border-amber-400/75 animate-beacon-ring" />
+                    )}
+                    {isBoss && (
+                      <span className="absolute -top-2.5 px-1.5 py-[1px] rounded bg-amber-400 text-slate-950 font-display text-[8px] font-black tracking-wider uppercase shadow z-20">
+                        BOSS
+                      </span>
                     )}
                     <div
-                      className={`relative w-12 h-12 rounded-full border-2 flex items-center justify-center shadow-lg ${
+                      className={`relative w-14 h-14 rounded-full border-2 p-0.5 flex items-center justify-center shadow-lg overflow-hidden ${
                         defeated
                           ? 'bg-emerald-950 border-emerald-400 text-emerald-300'
                           : unlocked
                             ? 'bg-[#121a30] border-amber-400 text-amber-300'
-                            : 'bg-slate-900 border-slate-600 text-slate-500'
-                      } ${active ? 'ring-4 ring-amber-400/50 shadow-[0_0_24px_rgba(250,204,21,0.55)]' : ''}`}
+                            : 'bg-slate-900 border-slate-600 text-slate-500 grayscale opacity-75'
+                      } ${active ? 'ring-4 ring-amber-400/55 shadow-[0_0_26px_rgba(250,204,21,0.65)]' : ''}`}
                     >
-                      {defeated ? (
-                        <CheckCircle2 className="w-6 h-6" />
-                      ) : unlocked ? (
-                        <Swords className="w-5 h-5" />
-                      ) : (
-                        <Lock className="w-5 h-5" />
-                      )}
+                      <CardArtwork card={avatarCard} className="w-full h-full rounded-full object-cover opacity-85" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20 flex items-end justify-center pb-0.5">
+                        {defeated ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-300 drop-shadow" />
+                        ) : unlocked ? (
+                          <Swords className="w-3.5 h-3.5 text-amber-300 drop-shadow" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5 text-slate-300 drop-shadow" />
+                        )}
+                      </div>
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded bg-black/85 border border-amber-500/40 font-display text-[11px] font-bold text-white whitespace-nowrap">
+                  <span className="px-2 py-0.5 rounded bg-black/90 border border-amber-500/50 font-display text-[10.5px] font-bold text-white whitespace-nowrap shadow">
                     Ch.{node.chapter} · {node.name}
                   </span>
                 </motion.button>
               );
             })}
 
-            {/* 3 Animated Duel Puzzle Pins (Pilier 05) */}
+            {/* 3 Animated Duel Puzzle Pins with Gem Reward Tag */}
             {DUEL_PUZZLES.map((pz, idx) => {
               const solved = profile.solvedPuzzleIds.includes(pz.id);
               const active = selectedPuzzle?.id === pz.id;
@@ -263,8 +329,9 @@ export function StoryMapView({
                       <Puzzle className="w-5 h-5" />
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded bg-black/85 border border-cyan-500/40 font-display text-[10px] font-bold text-cyan-200 whitespace-nowrap">
-                    {pz.title.split(':')[0]}
+                  <span className="px-2 py-0.5 rounded bg-black/85 border border-cyan-500/40 font-display text-[10px] font-bold text-cyan-200 whitespace-nowrap flex items-center gap-1">
+                    <span>{pz.title.split(':')[0]}</span>
+                    <span className="text-amber-300 font-mono-num">+{pz.rewardGems}G</span>
                   </span>
                 </motion.button>
               );
@@ -346,8 +413,8 @@ export function StoryMapView({
                   </h2>
                   <p className="text-sm text-slate-200 leading-relaxed">{selectedPuzzle.subtitle}</p>
                   <div className="p-3.5 rounded-xl bg-[#091224] border border-cyan-500/35 text-xs text-slate-300 leading-relaxed">
-                    <strong className="text-cyan-300 block mb-1">Règle du Puzzle :</strong>
-                    Vous démarrez avec un terrain et une main imposés. Trouvez l’enchaînement exact pour gagner dès ce Tour 1 !
+                    <strong className="text-cyan-300 block mb-1">Condition de Victoire en 1 Tour :</strong>
+                    Vous démarrez avec un terrain et une main imposés. Réduisez les LP adverses à 0 dès ce Tour 1 grâce à la synergie exacte des cartes !
                   </div>
                   <div className="p-3 rounded-lg bg-[#0d1424] border border-amber-500/30 flex items-center justify-between text-xs">
                     <span className="text-slate-300">Récompense de résolution</span>
@@ -381,12 +448,16 @@ export function StoryMapView({
                 className="flex flex-col justify-between gap-4 h-full"
               >
                 <div className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-display font-bold text-amber-300 uppercase tracking-wider">
                       Chapitre {selectedNode.chapter} · {selectedNode.locationName}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[11px] font-display text-amber-200">
-                      {selectedNode.difficulty}
+                    <span
+                      data-testid="story-dossier-difficulty"
+                      className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[11px] font-display text-amber-200 flex items-center gap-1"
+                    >
+                      <span className="text-amber-300">{selectedStarRating}</span>
+                      <span>· {selectedNode.difficulty}</span>
                     </span>
                   </div>
 
@@ -416,6 +487,39 @@ export function StoryMapView({
                   )}
 
                   <p className="text-xs text-slate-300 leading-relaxed">{selectedNode.loreIntro}</p>
+
+                  {/* Opponent Signature Cards Preview Strip (Modif #12) */}
+                  <div className="p-2.5 rounded-xl bg-[#070e1c] border border-cyan-500/30 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-display font-bold text-cyan-300 uppercase tracking-wider">
+                      <span>Cartes Signatures du Deck Adverse</span>
+                      <span className="font-mono-num text-amber-300">{selectedNode.deckIds.length} cartes</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {Array.from(new Set([selectedNode.avatarCardId, ...selectedNode.deckIds]))
+                        .slice(0, 3)
+                        .map((cid) => {
+                          const c = getCard(cid);
+                          return (
+                            <div
+                              key={cid}
+                              className="p-1.5 rounded-lg bg-[#0c162c] border border-slate-800 flex items-center gap-1.5 min-w-0"
+                            >
+                              <div className="w-7 h-7 rounded overflow-hidden border border-amber-400/60 shrink-0">
+                                <CardArtwork card={c} className="w-full h-full" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-display text-[9.5px] font-bold text-white truncate">
+                                  {c.name}
+                                </div>
+                                <div className="font-mono-num text-[8.5px] text-amber-300">
+                                  {c.atk !== undefined ? `ATK ${c.atk}` : c.category}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
 
                   <blockquote className="p-3 rounded-lg bg-[#0b1326] border border-amber-400/35 text-xs italic text-amber-100">
                     {defeatedSelected ? selectedNode.victoryDialogue : selectedNode.preDuelDialogue}

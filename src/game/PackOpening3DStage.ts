@@ -458,10 +458,10 @@ export class PackOpening3DStage {
 
     // UR / SHR / FAN: Full Real-Time 3D Spectacle!
     const isApex = card.rarity === 'FAN' || card.rarity === 'SHR';
-    this.burstIntensity = card.rarity === 'FAN' ? 1.68 : card.rarity === 'SHR' ? 1.5 : 1.2;
-    this.spawnShockwave(0xffffff, 6.8, 0.55);
-    this.spawnShockwave(cols.primary, 9.4, 0.88);
-    this.spawnShockwave(cols.secondary, 11.4, 1.08);
+    this.burstIntensity = card.rarity === 'FAN' ? 1.45 : card.rarity === 'SHR' ? 1.3 : 1.05;
+    this.spawnShockwave(cols.primary, 5.2, 0.48);
+    this.spawnShockwave(cols.secondary, 6.4, 0.68);
+    this.spawnShockwave(0xffffff, 4.1, 0.36);
     this.spawnShardBurst(card.rarity === 'FAN' ? 96 : isApex ? 88 : 64, cols.primary, cols.secondary, 1.55);
     const boltCount = card.rarity === 'FAN' ? 9 : isApex ? 8 : 5;
     for (let i = 0; i < boltCount; i++) {
@@ -471,6 +471,19 @@ export class PackOpening3DStage {
     if (opts.spawn3DHologram) {
       this.spawnEmerging3DMonsterHologram(card);
     }
+  }
+
+  public calmForSummary(): void {
+    this.slowMoTimer = 0;
+    this.burstIntensity = Math.min(this.burstIntensity, 0.25);
+    this.trauma = 0;
+    this.fovPunch = 0;
+    for (const sw of this.shockwaves) {
+      this.fxGroup.remove(sw.mesh);
+      sw.mesh.geometry.dispose();
+      sw.mat.dispose();
+    }
+    this.shockwaves = [];
   }
 
   public clearEmergingHologram(): void {
@@ -499,17 +512,18 @@ export class PackOpening3DStage {
   }
 
   private spawnShockwave(colorHex: number, maxScale: number, maxLife: number): void {
+    const isWhite = colorHex === 0xffffff;
     const mat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
-      opacity: 0.95,
+      opacity: isWhite ? 0.52 : 0.78,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const mesh = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.045, 8, 42), mat);
-    mesh.position.set(0, 0.1, -0.6);
+    const mesh = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.022, 8, 48), mat);
+    mesh.position.set(0, 0.1, -1.1);
     this.fxGroup.add(mesh);
-    this.shockwaves.push({ mesh, mat, life: maxLife, maxLife, maxScale });
+    this.shockwaves.push({ mesh, mat, life: maxLife, maxLife, maxScale: Math.min(maxScale, 6.6) });
   }
 
   private spawnLightningBolt(colorHex: number, reach: number): void {
@@ -655,8 +669,8 @@ export class PackOpening3DStage {
         const t = 1 - sw.life / sw.maxLife;
         const ease = 1 - Math.pow(1 - t, 3);
         sw.mesh.scale.setScalar(0.35 + ease * sw.maxScale);
-        sw.mesh.position.z = -0.6 + ease * 3.2;
-        sw.mat.opacity = (1 - t) * 0.92;
+        sw.mesh.position.z = -1.1 + ease * 1.8;
+        sw.mat.opacity = Math.pow(1 - t, 1.5) * 0.72;
       }
     }
 
@@ -718,13 +732,14 @@ export class PackOpening3DStage {
       this.activeHolo.parts.root.rotation.y = Math.sin(this.elapsed * 0.9) * 0.52 - 0.35;
       this.activeHolo.parts.uniforms.uHoloTime.value = this.elapsed;
       this.activeHolo.parts.uniforms.uHoloGlitch.value = Math.max(0, 1 - this.activeHolo.spawnT * 1.6);
-      animateBespoke3DHologram(
-        this.activeHolo.parts,
-        this.activeHolo.blueprint,
-        this.elapsed,
-        2,
-        this.activeHolo.spawnT < 0.75
-      );
+      animateBespoke3DHologram(this.activeHolo.parts, this.activeHolo.blueprint, {
+        elapsed: this.elapsed,
+        dt: simDt,
+        zoneIndex: 2,
+        state: this.activeHolo.spawnT < 0.75 ? 'ATTACK_CHOREOGRAPHY' : 'IDLE',
+        stateProgress: this.activeHolo.spawnT < 0.75 ? 0.52 : 0,
+        isAttacking: this.activeHolo.spawnT < 0.75,
+      });
     }
 
     // Spatial FOV Distortion + Camera Trauma Shake

@@ -4,7 +4,12 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ChevronRight, Coins, FastForward, Scissors, Sparkles, Volume2, X, Zap } from 'lucide-react';
 import { getCard } from '../game/cardDatabase';
 import { OpenedCardResult } from '../game/economy';
-import { planPackCardReveal } from '../game/packCeremonyLogic';
+import {
+  FAN_CEREMONY_SPEC,
+  RareCeremonySpec,
+  SHR_CEREMONY_SPEC,
+  planPackCardReveal,
+} from '../game/packCeremonyLogic';
 import { PackOpening3DStage } from '../game/PackOpening3DStage';
 import { soundEngine } from '../game/soundEngine';
 import { BoosterPackDef, CardDefinition, CardRarity, SleeveSkinId } from '../game/types';
@@ -126,8 +131,16 @@ export function PackOpeningCeremony({
     wasFakeOut?: boolean;
   } | null>(null);
   const [shakeCount, setShakeCount] = useState(0);
+  const [jackpotBurst, setJackpotBurst] = useState<{ key: number; rarity: CardRarity } | null>(null);
   const [inspectedCard, setInspectedCard] = useState<OpenedCardResult | null>(null);
   const [hoveredCard, setHoveredCard] = useState<CardDefinition | null>(null);
+  const [ultraCeremonyState, setUltraCeremonyState] = useState<{
+    spec: RareCeremonySpec;
+    card: CardDefinition;
+    actIndex: 0 | 1 | 2 | 3;
+    cardIdx: number;
+    wasFakeOut: boolean;
+  } | null>(null);
 
   const zipTrackRef = useRef<HTMLDivElement | null>(null);
   const stage3dMountRef = useRef<HTMLDivElement | null>(null);
@@ -188,8 +201,9 @@ export function PackOpeningCeremony({
     };
   }, [highestRarity]);
 
-  // Play booster arrival sound & preload pulled card art on mount
+  // Play booster arrival sound, smoothly duck menu BGM, & preload pulled card art on mount
   useEffect(() => {
+    soundEngine.setMusicDucking(true);
     soundEngine.playPackAppear(highestRarity);
     setShakeCount((s) => s + 1);
     cards.forEach((c) => {
@@ -200,6 +214,7 @@ export function PackOpeningCeremony({
     return () => {
       clearTimers();
       soundEngine.stopActivePackSounds();
+      soundEngine.setMusicDucking(false);
     };
   }, [highestRarity, cards]);
 
@@ -209,6 +224,7 @@ export function PackOpeningCeremony({
     setActiveCardIdx(idx);
     setCurrentCardFlipped(false);
     setChargingPhase('IDLE');
+    setUltraCeremonyState(null);
     const preRarity = plan?.initialAuraRarity ?? cards[idx]?.card.rarity ?? 'R';
     setDisplayedAuraRarity(preRarity);
     stage3dRef.current?.clearEmergingHologram();
@@ -231,7 +247,7 @@ export function PackOpeningCeremony({
     schedule(() => {
       setStage('ONE_BY_ONE');
       prepareCardSpotlight(0);
-    }, 640);
+    }, 340);
   };
 
   // Interactive Pointer Unzipper (velocity-reactive foil tear + 3D portal charge!)
@@ -310,6 +326,7 @@ export function PackOpeningCeremony({
 
     clearTimers();
     setChargingPhase('IDLE');
+    setUltraCeremonyState(null);
     setDisplayedAuraRarity(item.card.rarity);
     setCurrentCardFlipped(true);
     setRevealedIndices((prev) => (prev.includes(idx) ? prev : [...prev, idx]));
@@ -327,12 +344,18 @@ export function PackOpeningCeremony({
     });
 
     if (
+      item.card.rarity === 'SR' ||
       item.card.rarity === 'UR' ||
       item.card.rarity === 'SHR' ||
       item.card.rarity === 'FAN' ||
       item.card.isEgyptianGod
     ) {
-      setShakeCount((s) => s + 1);
+      setJackpotBurst({ key: Date.now() + idx, rarity: item.card.rarity });
+      if (item.card.rarity !== 'SR' || item.card.isEgyptianGod) {
+        setShakeCount((s) => s + 1);
+      }
+    } else {
+      setJackpotBurst(null);
     }
 
     setActiveVfxBanner({
@@ -367,6 +390,47 @@ export function PackOpeningCeremony({
     setChargingPhase('RISING');
     const riserTarget: 'UR' | 'SHR' | 'FAN' =
       item.card.rarity === 'FAN' ? 'FAN' : item.card.rarity === 'SHR' ? 'SHR' : 'UR';
+
+    if (item.card.rarity === 'SHR' || item.card.rarity === 'FAN') {
+      const spec = item.card.rarity === 'FAN' ? FAN_CEREMONY_SPEC : SHR_CEREMONY_SPEC;
+      setUltraCeremonyState({
+        spec,
+        card: item.card,
+        actIndex: 0,
+        cardIdx: idx,
+        wasFakeOut: plan.isFakeOutUpgrade,
+      });
+      if (item.card.rarity === 'FAN') {
+        soundEngine.playFanMultiverseCeremony();
+      } else {
+        soundEngine.playShrDimensionCeremony();
+      }
+      stage3dRef.current?.triggerTensionCharge(plan.initialAuraRarity);
+
+      // Schedule Act 2, Act 3, Act 4 transitions
+      spec.acts.forEach((act, actIdx) => {
+        if (actIdx === 0) return;
+        schedule(() => {
+          if (stageRef.current !== 'ONE_BY_ONE') return;
+          setUltraCeremonyState((prev) =>
+            prev ? { ...prev, actIndex: actIdx as 0 | 1 | 2 | 3 } : null
+          );
+          setShakeCount((s) => s + 1);
+          if (actIdx === 2) {
+            setChargingPhase('FAKEOUT_BREAK');
+            setDisplayedAuraRarity(item.card.rarity);
+            stage3dRef.current?.triggerFakeOutFracture(riserTarget);
+          }
+        }, act.startMs);
+      });
+
+      schedule(() => {
+        if (stageRef.current !== 'ONE_BY_ONE') return;
+        commitCardFlipNow(idx, plan.isFakeOutUpgrade);
+      }, spec.totalDurationMs);
+      return;
+    }
+
     soundEngine.playPackTensionRiser(riserTarget, plan.isFakeOutUpgrade);
     stage3dRef.current?.triggerTensionCharge(plan.initialAuraRarity);
 
@@ -398,10 +462,12 @@ export function PackOpeningCeremony({
     }
     clearTimers();
     setActiveVfxBanner(null);
+    setJackpotBurst(null);
     if (activeCardIdx + 1 < cards.length) {
       prepareCardSpotlight(activeCardIdx + 1);
     } else {
       stage3dRef.current?.clearEmergingHologram();
+      stage3dRef.current?.calmForSummary();
       stage3dRef.current?.setRarityTheme(highestRarity);
       soundEngine.stopActivePackSounds();
       soundEngine.playCardSlide(1.08);
@@ -416,7 +482,9 @@ export function PackOpeningCeremony({
     setRevealedIndices(cards.map((_, i) => i));
     setCurrentCardFlipped(true);
     setActiveVfxBanner(null);
+    setJackpotBurst(null);
     stage3dRef.current?.clearEmergingHologram();
+    stage3dRef.current?.calmForSummary();
     stage3dRef.current?.setRarityTheme(highestRarity);
     soundEngine.playPackReveal(highestRarity, 2);
     setStage('SUMMARY');
@@ -589,10 +657,10 @@ export function PackOpeningCeremony({
                 className="relative z-10"
               >
                 <motion.div
-                  initial={{ y: -260, scale: 0.65, rotateZ: -12, opacity: 0 }}
+                  initial={{ y: -90, scale: 0.88, rotateZ: -4, opacity: 0 }}
                   animate={
                     stage === 'BURSTING'
-                      ? { y: 0, scale: 1.12, rotateX: 0, rotateY: 0, rotateZ: 0, opacity: 1 }
+                      ? { y: 0, scale: 1.1, rotateX: 0, rotateY: 0, rotateZ: 0, opacity: 1 }
                       : {
                           y: 0,
                           scale: 1 + zipProgress * 0.0014,
@@ -604,7 +672,7 @@ export function PackOpeningCeremony({
                           opacity: 1,
                         }
                   }
-                  transition={{ type: 'spring', stiffness: 260, damping: 18 }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
                   className={`relative w-[290px] sm:w-[310px] h-[430px] flex flex-col ${
                     stage === 'SEALED' && !draggingZip ? 'animate-levitate' : ''
                   }`}
@@ -627,7 +695,7 @@ export function PackOpeningCeremony({
                       background: `linear-gradient(180deg, #1b2438 0%, ${pack.accentHex}44 100%)`,
                     }}
                   >
-                    <div className="h-4 w-full bg-[repeating-linear-gradient(90deg,rgba(255,255,255,0.2)_0px,rgba(255,255,255,0.2)_2px,transparent_2px,transparent_6px)] border-b border-white/15 rounded-t-lg" />
+                    <div className="booster-crimp-top h-4 w-full border-b border-white/15 rounded-t-lg" />
 
                     <div
                       ref={zipTrackRef}
@@ -719,6 +787,8 @@ export function PackOpeningCeremony({
                         ★ {highestTheme.sublabel} ★
                       </div>
                     </div>
+                    <div className="booster-foil-crease pointer-events-none absolute inset-0" />
+                    <div className="booster-crimp-bottom pointer-events-none absolute bottom-0 inset-x-0 h-3 border-t border-white/15" />
                   </motion.div>
                 </motion.div>
               </div>
@@ -748,36 +818,168 @@ export function PackOpeningCeremony({
             /* STAGE 3: ONE-BY-ONE CENTERPIECE CARD REVEAL + 3D HOLOGRAM STAGE */
             /* =============================================================== */
             <div className="relative z-10 w-full flex flex-col items-center justify-center gap-4">
-              <AnimatePresence mode="wait">
+              <AnimatePresence mode="popLayout">
                 <motion.div
                   key={`spotlight_${activeCardIdx}`}
-                  initial={{ opacity: 0, y: 180, scale: 0.48, rotateZ: -10 }}
+                  initial={{ opacity: 0, y: 36, scale: 0.86, rotateZ: -2 }}
                   animate={{ opacity: 1, y: 0, scale: 1, rotateZ: 0 }}
-                  exit={{ opacity: 0, y: -70, x: -160, scale: 0.55 }}
-                  transition={{ type: 'spring', stiffness: 250, damping: 20 }}
-                  className={`relative z-10 flex flex-col items-center gap-3 transition-transform duration-500 ${
+                  exit={{ opacity: 0, x: -72, scale: 0.9, transition: { duration: 0.1, ease: 'easeIn' } }}
+                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                  className={`relative z-10 flex flex-col items-center gap-3 transition-transform duration-200 ${
                     currentCardFlipped && currentPlan.spawns3DHologram ? 'md:-translate-x-28' : ''
                   }`}
                 >
-                  {/* Large 3D Flip Spotlight Card with Evolutive Aura & Tension Vibration */}
+                  {/* Large 3D Flip Spotlight Card with Celestial Pillar, Fissures, Jackpot Climax & 3D Levitation */}
                   <motion.div
                     animate={
                       chargingPhase === 'RISING'
                         ? {
-                            scale: [1, 1.05, 1.02, 1.08],
-                            x: [0, -4, 4, -5, 5, 0],
-                            rotateZ: [-1.5, 1.5, -2.5, 2.5, 0],
+                            scale: [1, 1.06, 1.03, 1.1],
+                            y: [0, -8, -4, -12],
+                            x: [0, -5, 5, -6, 6, 0],
+                            rotateZ: [-1.8, 1.8, -2.8, 2.8, 0],
                           }
                         : chargingPhase === 'FAKEOUT_BREAK'
                           ? {
-                              scale: [1.08, 1.18, 1.04],
-                              x: [-8, 8, -6, 6, 0],
+                              scale: [1.1, 1.24, 1.06],
+                              y: [-10, -16, -6],
+                              x: [-10, 10, -7, 7, 0],
                             }
-                          : { scale: 1, x: 0, rotateZ: 0 }
+                          : currentCardFlipped &&
+                              (currentItem.card.rarity === 'SR' ||
+                                currentItem.card.rarity === 'UR' ||
+                                currentItem.card.rarity === 'SHR' ||
+                                currentItem.card.rarity === 'FAN')
+                            ? {
+                                scale: 1.04,
+                                y: [0, -9, 0],
+                                rotateY: [-4, 4, -4],
+                                x: 0,
+                                rotateZ: 0,
+                              }
+                            : { scale: 1, y: 0, x: 0, rotateZ: 0, rotateY: 0 }
                     }
-                    transition={{ duration: chargingPhase === 'RISING' ? 0.55 : 0.25 }}
+                    transition={
+                      currentCardFlipped &&
+                      (currentItem.card.rarity === 'SR' ||
+                        currentItem.card.rarity === 'UR' ||
+                        currentItem.card.rarity === 'SHR' ||
+                        currentItem.card.rarity === 'FAN')
+                        ? {
+                            y: { duration: 2.6, repeat: Infinity, ease: 'easeInOut' },
+                            rotateY: { duration: 3.4, repeat: Infinity, ease: 'easeInOut' },
+                            scale: { duration: 0.25 },
+                          }
+                        : { duration: chargingPhase === 'RISING' ? 0.55 : 0.24 }
+                    }
+                    style={{ perspective: '1000px' }}
                     className="w-[238px] h-[346px] relative"
                   >
+                    {/* Pre-Flip Celestial Vertical Light Beam & Aura Fracture Lines on RISING / FAKEOUT_BREAK */}
+                    {(chargingPhase === 'RISING' || chargingPhase === 'FAKEOUT_BREAK') && (
+                      <>
+                        <motion.div
+                          initial={{ opacity: 0, scaleX: 0.2 }}
+                          animate={{
+                            opacity: chargingPhase === 'FAKEOUT_BREAK' ? [0.6, 1, 0.7] : [0.25, 0.85, 0.55],
+                            scaleX: chargingPhase === 'FAKEOUT_BREAK' ? [0.6, 2.1, 1.4] : [0.3, 1.15, 0.85],
+                          }}
+                          transition={{ duration: 0.5, ease: 'easeOut' }}
+                          className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-44 -bottom-44 w-48 -z-10"
+                          style={{
+                            background: `linear-gradient(90deg, transparent 0%, ${displayedAuraTheme.primary}66 32%, #ffffffcc 50%, ${displayedAuraTheme.secondary}66 68%, transparent 100%)`,
+                          }}
+                        />
+                        <motion.div
+                          initial={{ opacity: 0, scale: 0.65 }}
+                          animate={{ opacity: [0.4, 1, 0.6], scale: [0.8, 1.32, 1.12], rotate: [0, 35, 70] }}
+                          transition={{ duration: 0.55, ease: 'easeOut' }}
+                          className="pointer-events-none absolute -inset-12 rounded-full border-2 border-dashed -z-10"
+                          style={{ borderColor: displayedAuraTheme.primary }}
+                        />
+                      </>
+                    )}
+
+                    {/* Revealed High-Rarity (SR / UR / SHR / FAN) Spinning Prismatic Halo + Impact Shockwave + 20 Radiating Spark Shards */}
+                    {currentCardFlipped &&
+                      (currentItem.card.rarity === 'SR' ||
+                        currentItem.card.rarity === 'UR' ||
+                        currentItem.card.rarity === 'SHR' ||
+                        currentItem.card.rarity === 'FAN') && (
+                        <>
+                          {/* Continuous Rotating Prismatic Conic Halo Behind Revealed Good Card */}
+                          <motion.div
+                            animate={{ rotate: 360 }}
+                            transition={{ duration: 8, repeat: Infinity, ease: 'linear' }}
+                            className="pointer-events-none absolute -inset-12 rounded-full -z-10 opacity-70"
+                            style={{
+                              background: `conic-gradient(from 0deg, transparent 0deg, ${currentTheme.primary}88 45deg, transparent 90deg, ${currentTheme.secondary}88 180deg, transparent 225deg, #ffffff66 290deg, transparent 360deg)`,
+                              maskImage: 'radial-gradient(circle, transparent 42%, black 62%, transparent 74%)',
+                              WebkitMaskImage: 'radial-gradient(circle, transparent 42%, black 62%, transparent 74%)',
+                            }}
+                          />
+                          {/* One-Shot Jackpot Impact Climax: Dual Expanding Shockwave Rings + Radiating Flash + 20 Prismatic Spark Shards */}
+                          {jackpotBurst && (
+                            <div key={jackpotBurst.key} className="pointer-events-none absolute inset-0 -z-10">
+                              {/* Radial Climax Flash */}
+                              <motion.div
+                                initial={{ opacity: currentItem.card.rarity === 'SR' ? 0.55 : 0.92, scale: 0.5 }}
+                                animate={{ opacity: 0, scale: currentItem.card.rarity === 'SR' ? 2.4 : 3.6 }}
+                                transition={{ duration: currentItem.card.rarity === 'SR' ? 0.42 : 0.68, ease: 'easeOut' }}
+                                className="absolute -inset-24 rounded-full"
+                                style={{
+                                  background: `radial-gradient(circle, #ffffff 0%, ${currentTheme.primary}cc 35%, ${currentTheme.secondary}55 62%, transparent 78%)`,
+                                }}
+                              />
+                              {/* Expanding Shockwave Ring 1 */}
+                              <motion.div
+                                initial={{ opacity: 0.95, scale: 0.55 }}
+                                animate={{ opacity: 0, scale: 2.35 }}
+                                transition={{ duration: 0.58, ease: [0.16, 1, 0.3, 1] }}
+                                className="absolute -inset-10 rounded-full border-4"
+                                style={{ borderColor: currentTheme.primary }}
+                              />
+                              {/* Expanding Shockwave Ring 2 */}
+                              <motion.div
+                                initial={{ opacity: 0.85, scale: 0.45 }}
+                                animate={{ opacity: 0, scale: 2.95 }}
+                                transition={{ duration: 0.72, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+                                className="absolute -inset-10 rounded-full border-2"
+                                style={{ borderColor: currentTheme.secondary }}
+                              />
+                              {/* 20 Radiating Prismatic Sparkle / Diamond Shards */}
+                              {Array.from({ length: currentItem.card.rarity === 'SR' ? 12 : 20 }).map((_, sIdx, arr) => {
+                                const angle = (sIdx / arr.length) * Math.PI * 2;
+                                const dist = (currentItem.card.rarity === 'SR' ? 145 : 225) + (sIdx % 3) * 38;
+                                const tx = Math.cos(angle) * dist;
+                                const ty = Math.sin(angle) * dist;
+                                return (
+                                  <motion.div
+                                    key={sIdx}
+                                    initial={{ opacity: 1, x: 0, y: 0, scale: 1.2, rotate: 0 }}
+                                    animate={{ opacity: 0, x: tx, y: ty, scale: 0.2, rotate: sIdx % 2 === 0 ? 180 : -180 }}
+                                    transition={{
+                                      duration: 0.62 + (sIdx % 4) * 0.1,
+                                      ease: [0.16, 1, 0.3, 1],
+                                    }}
+                                    className="absolute left-1/2 top-1/2 w-2.5 h-2.5 -ml-1 -mt-1 rotate-45"
+                                    style={{
+                                      backgroundColor:
+                                        sIdx % 3 === 0
+                                          ? '#ffffff'
+                                          : sIdx % 2 === 0
+                                            ? currentTheme.primary
+                                            : currentTheme.secondary,
+                                      boxShadow: `0 0 12px ${currentTheme.primary}`,
+                                    }}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      )}
+
                     <div
                       className="pointer-events-none absolute -inset-2.5 rounded-xl transition-all duration-200"
                       style={{
@@ -920,9 +1122,9 @@ export function PackOpeningCeremony({
                   return (
                     <motion.div
                       key={`${pack.id}_summary_${idx}`}
-                      initial={{ opacity: 0, y: 28, scale: 0.85 }}
+                      initial={{ opacity: 0, y: 18, scale: 0.92 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
-                      transition={{ delay: idx * 0.06, type: 'spring', stiffness: 280, damping: 22 }}
+                      transition={{ delay: idx * 0.03, duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                       whileHover={{ y: -12, scale: 1.07 }}
                       className="relative flex flex-col items-center gap-2"
                     >
@@ -1045,6 +1247,318 @@ export function PackOpeningCeremony({
           )}
         </footer>
       </motion.div>
+
+      {/* 4-ACT MONUMENTAL CEREMONY OVERLAY FOR SECRET HOLO RARE (SHR ~6.5s) & FANCARD (FAN ~7.5s) */}
+      <AnimatePresence>
+        {ultraCeremonyState && (
+          <motion.div
+            key={`ultra_ceremony_${ultraCeremonyState.card.id}`}
+            data-testid="ultra-rare-ceremony-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.28 }}
+            className="fixed inset-0 z-[65] flex flex-col items-center justify-between p-6 sm:p-10 overflow-hidden"
+            style={{
+              background:
+                ultraCeremonyState.spec.rarity === 'FAN'
+                  ? 'radial-gradient(circle at 50% 50%, rgba(6, 78, 59, 0.88) 0%, rgba(2, 6, 23, 0.96) 72%)'
+                  : 'radial-gradient(circle at 50% 50%, rgba(74, 4, 78, 0.88) 0%, rgba(3, 7, 18, 0.97) 72%)',
+            }}
+          >
+            {/* Top Act Progress Indicator & Skip Button */}
+            <div className="relative z-20 w-full max-w-4xl flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2">
+                {ultraCeremonyState.spec.acts.map((act, idx) => {
+                  const isActive = idx === ultraCeremonyState.actIndex;
+                  const isPast = idx < ultraCeremonyState.actIndex;
+                  return (
+                    <div
+                      key={act.actNumber}
+                      className={`px-3 py-1.5 rounded-lg border font-display text-[10px] font-black tracking-widest transition-all ${
+                        isActive
+                          ? ultraCeremonyState.spec.rarity === 'FAN'
+                            ? 'bg-emerald-500/25 border-emerald-300 text-emerald-200 scale-105 shadow-[0_0_20px_rgba(16,185,129,0.65)]'
+                            : 'bg-fuchsia-500/25 border-fuchsia-300 text-fuchsia-200 scale-105 shadow-[0_0_20px_rgba(232,121,249,0.65)]'
+                          : isPast
+                            ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                            : 'bg-slate-950/70 border-slate-800 text-slate-500'
+                      }`}
+                    >
+                      ACTE {act.actNumber}/4
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                data-testid="skip-ultra-ceremony-btn"
+                onClick={() =>
+                  commitCardFlipNow(ultraCeremonyState.cardIdx, ultraCeremonyState.wasFakeOut)
+                }
+                className="px-4 py-2 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-amber-400/70 text-amber-200 font-display text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-lg"
+              >
+                <FastForward className="w-4 h-4 text-cyan-300" />
+                Passer l’animation ▸
+              </button>
+            </div>
+
+            {/* Central 4-Act Bespoke SVG Choreography */}
+            <div className="relative z-10 flex-1 w-full flex flex-col items-center justify-center">
+              {ultraCeremonyState.spec.rarity === 'SHR' ? (
+                /* ========================================================= */
+                /* SHR CEREMONY: LA BRISURE DU SCEAU DIMENSIONNEL (~6.5s)    */
+                /* ========================================================= */
+                <div className="relative w-[360px] h-[360px] sm:w-[460px] sm:h-[460px] flex items-center justify-center">
+                  {/* Rotating Horus Solar Eclipse & 7 Millennium Relics Ring */}
+                  <motion.svg
+                    viewBox="0 0 400 400"
+                    className="w-full h-full"
+                    animate={{
+                      rotate: ultraCeremonyState.actIndex >= 1 ? 360 : 90,
+                      scale:
+                        ultraCeremonyState.actIndex === 2
+                          ? [1, 1.24, 0.94, 1.12]
+                          : ultraCeremonyState.actIndex === 3
+                            ? 1.18
+                            : 1,
+                    }}
+                    transition={{
+                      rotate: { duration: 10, repeat: Infinity, ease: 'linear' },
+                      scale: { duration: 0.65, ease: 'easeOut' },
+                    }}
+                  >
+                    <defs>
+                      <radialGradient id="shr_eclipse_glow" cx="50%" cy="50%" r="50%">
+                        <stop offset="0%" stopColor="#fde047" stopOpacity="0.95" />
+                        <stop offset="45%" stopColor="#e879f9" stopOpacity="0.65" />
+                        <stop offset="100%" stopColor="#22d3ee" stopOpacity="0" />
+                      </radialGradient>
+                    </defs>
+                    <circle cx="200" cy="200" r="185" fill="url(#shr_eclipse_glow)" />
+                    <circle
+                      cx="200"
+                      cy="200"
+                      r="165"
+                      fill="none"
+                      stroke="#facc15"
+                      strokeWidth="2.5"
+                      strokeDasharray="10 6"
+                    />
+                    <circle
+                      cx="200"
+                      cy="200"
+                      r="134"
+                      fill="none"
+                      stroke="#e879f9"
+                      strokeWidth="3"
+                      strokeDasharray="18 8"
+                    />
+                    <polygon
+                      points="200,28 352,292 48,292"
+                      fill="none"
+                      stroke="#22d3ee"
+                      strokeWidth="2.5"
+                    />
+                    <polygon
+                      points="200,372 352,108 48,108"
+                      fill="none"
+                      stroke="#facc15"
+                      strokeWidth="2.5"
+                    />
+
+                    {/* Act 2+: 7 Millennium Relics Nodes Orbiting */}
+                    {ultraCeremonyState.actIndex >= 1 &&
+                      Array.from({ length: 7 }).map((_, rIdx) => {
+                        const angle = (rIdx / 7) * Math.PI * 2 - Math.PI / 2;
+                        const cx = 200 + Math.cos(angle) * 145;
+                        const cy = 200 + Math.sin(angle) * 145;
+                        return (
+                          <g key={rIdx}>
+                            <line
+                              x1="200"
+                              y1="200"
+                              x2={cx}
+                              y2={cy}
+                              stroke="#fde047"
+                              strokeWidth="2"
+                              strokeOpacity="0.7"
+                            />
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r="16"
+                              fill="#090d18"
+                              stroke="#facc15"
+                              strokeWidth="3"
+                            />
+                            <polygon
+                              points={`${cx},${cy - 9} ${cx + 8},${cy + 6} ${cx - 8},${cy + 6}`}
+                              fill="#e879f9"
+                            />
+                          </g>
+                        );
+                      })}
+
+                    {/* Act 3+: Dimensional Prismatic Fracture Lines */}
+                    {ultraCeremonyState.actIndex >= 2 && (
+                      <g stroke="#ffffff" strokeWidth="3.5">
+                        <path d="M200,200 L65,55 M200,200 L345,75 M200,200 L360,265 M200,200 L195,380 M200,200 L42,240" />
+                      </g>
+                    )}
+
+                    {/* Center Eye of Horus Core */}
+                    <circle cx="200" cy="200" r="46" fill="#090d16" stroke="#fde047" strokeWidth="4" />
+                    <ellipse cx="200" cy="200" rx="28" ry="15" fill="none" stroke="#22d3ee" strokeWidth="3" />
+                    <circle cx="200" cy="200" r="9" fill="#e879f9" />
+                  </motion.svg>
+
+                  {/* Act 4: Starlight Epiphany Crown Burst */}
+                  {ultraCeremonyState.actIndex >= 3 && (
+                    <motion.div
+                      initial={{ scale: 0.4, opacity: 0 }}
+                      animate={{ scale: [0.8, 1.55, 1.25], opacity: [0.9, 1, 0.85] }}
+                      transition={{ duration: 0.9 }}
+                      className="pointer-events-none absolute inset-0 rounded-full border-4 border-fuchsia-300 shadow-[0_0_90px_rgba(232,121,249,0.95)]"
+                    />
+                  )}
+                </div>
+              ) : (
+                /* ========================================================= */
+                /* FAN CEREMONY: CONVERGENCE DE LA FORGE DU MULTIVERS (~7.5s)*/
+                /* ========================================================= */
+                <div className="relative w-[360px] h-[360px] sm:w-[460px] sm:h-[460px] flex items-center justify-center">
+                  <motion.svg
+                    viewBox="0 0 400 400"
+                    className="w-full h-full"
+                    animate={{
+                      rotate: ultraCeremonyState.actIndex >= 1 ? -360 : -45,
+                      scale:
+                        ultraCeremonyState.actIndex === 2
+                          ? [1, 1.2, 0.96, 1.15]
+                          : ultraCeremonyState.actIndex === 3
+                            ? 1.22
+                            : 1,
+                    }}
+                    transition={{
+                      rotate: { duration: 11, repeat: Infinity, ease: 'linear' },
+                      scale: { duration: 0.7, ease: 'easeOut' },
+                    }}
+                  >
+                    <defs>
+                      <radialGradient id="fan_tesseract_glow" cx="50%" cy="50%" r="50%">
+                        <stop offset="0%" stopColor="#10b981" stopOpacity="0.95" />
+                        <stop offset="50%" stopColor="#facc15" stopOpacity="0.6" />
+                        <stop offset="100%" stopColor="#06b6d4" stopOpacity="0" />
+                      </radialGradient>
+                    </defs>
+                    <circle cx="200" cy="200" r="185" fill="url(#fan_tesseract_glow)" />
+
+                    {/* Outer 4D Tesseract Octagon & Hypercube Projections */}
+                    <polygon
+                      points="200,22 325,75 378,200 325,325 200,378 75,325 22,200 75,75"
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="3"
+                    />
+                    <rect
+                      x="82"
+                      y="82"
+                      width="236"
+                      height="236"
+                      fill="none"
+                      stroke="#facc15"
+                      strokeWidth="2.5"
+                      strokeDasharray="12 6"
+                    />
+                    <rect
+                      x="126"
+                      y="126"
+                      width="148"
+                      height="148"
+                      fill="none"
+                      stroke="#2dd4bf"
+                      strokeWidth="3"
+                      transform="rotate(45 200 200)"
+                    />
+
+                    {/* Act 2+: 4D Hypercube Vertex Bridges */}
+                    {ultraCeremonyState.actIndex >= 1 && (
+                      <g stroke="#fde047" strokeWidth="2.2" opacity="0.85">
+                        <line x1="82" y1="82" x2="200" y2="22" />
+                        <line x1="318" y1="82" x2="378" y2="200" />
+                        <line x1="318" y1="318" x2="200" y2="378" />
+                        <line x1="82" y1="318" x2="22" y2="200" />
+                        <circle cx="200" cy="200" r="110" fill="none" stroke="#34d399" strokeWidth="2.5" />
+                      </g>
+                    )}
+
+                    {/* Act 3+: Creator's Forge Laser Beams Converging on Core */}
+                    {ultraCeremonyState.actIndex >= 2 && (
+                      <g stroke="#ffffff" strokeWidth="3.5">
+                        <line x1="20" y1="20" x2="200" y2="200" />
+                        <line x1="380" y1="20" x2="200" y2="200" />
+                        <line x1="380" y1="380" x2="200" y2="200" />
+                        <line x1="20" y1="380" x2="200" y2="200" />
+                      </g>
+                    )}
+
+                    {/* Center Multiverse Forge Emblem */}
+                    <polygon
+                      points="200,142 258,200 200,258 142,200"
+                      fill="#042f2e"
+                      stroke="#fde047"
+                      strokeWidth="4"
+                    />
+                    <circle cx="200" cy="200" r="18" fill="#10b981" />
+                  </motion.svg>
+
+                  {ultraCeremonyState.actIndex >= 3 && (
+                    <motion.div
+                      initial={{ scale: 0.4, opacity: 0 }}
+                      animate={{ scale: [0.85, 1.6, 1.28], opacity: [0.9, 1, 0.9] }}
+                      transition={{ duration: 0.9 }}
+                      className="pointer-events-none absolute inset-0 rounded-full border-4 border-emerald-300 shadow-[0_0_95px_rgba(16,185,129,0.95)]"
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* Current Act Banner Title & Subtitle */}
+              <motion.div
+                key={`act_banner_${ultraCeremonyState.actIndex}`}
+                initial={{ opacity: 0, y: 18, scale: 0.9 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.28 }}
+                className="mt-4 px-8 py-4 rounded-2xl bg-slate-950/90 border-2 border-amber-400/80 text-center max-w-xl shadow-[0_0_45px_rgba(250,204,21,0.45)]"
+              >
+                <div className="font-display text-xs font-black tracking-[0.28em] text-amber-300 uppercase">
+                  {ultraCeremonyState.spec.rarity === 'FAN'
+                    ? '★ CÉRÉMONIE RELIQUE DU MULTIVERS (FAN) ★'
+                    : '★ CÉRÉMONIE SECRET HOLO RARE (SHR) ★'}
+                </div>
+                <div className="font-display text-xl sm:text-2xl font-black text-white mt-1">
+                  {ultraCeremonyState.spec.acts[ultraCeremonyState.actIndex].title}
+                </div>
+                <div className="text-xs sm:text-sm text-cyan-200 font-semibold mt-1">
+                  {ultraCeremonyState.spec.acts[ultraCeremonyState.actIndex].subtitle}
+                </div>
+                {ultraCeremonyState.card.fanCreator && (
+                  <div className="mt-2 inline-block px-3 py-0.5 rounded-md bg-emerald-950/90 border border-emerald-400/60 font-mono-num text-xs text-emerald-300">
+                     Archive Créateur : {ultraCeremonyState.card.fanCreator}
+                  </div>
+                )}
+              </motion.div>
+            </div>
+
+            {/* Bottom Hint */}
+            <div className="relative z-20 text-xs font-display font-bold text-slate-300">
+              Animation cinématique 4 actes ({ (ultraCeremonyState.spec.totalDurationMs / 1000).toFixed(1) }s) — Cliquez sur « Passer l’animation » à tout moment
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Spotlight Full-Size Card Zoom Inspector */}
       <AnimatePresence>

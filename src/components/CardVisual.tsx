@@ -139,14 +139,14 @@ function getAuthenticFrameStyle(card: CardDefinition): {
   };
 }
 
-const ATTRIBUTE_BADGE: Record<MonsterAttribute, { bg: string; label: string }> = {
-  LUMIÈRE: { bg: 'bg-[#e8c547] text-[#1c1404]', label: 'LUM' },
-  TÉNÈBRES: { bg: 'bg-[#5b216b] text-[#f5d0fe]', label: 'TÉN' },
-  FEU: { bg: 'bg-[#c92a2a] text-[#fff5f5]', label: 'FEU' },
-  EAU: { bg: 'bg-[#1971c2] text-[#e7f5ff]', label: 'EAU' },
-  TERRE: { bg: 'bg-[#7f5539] text-[#fef3c7]', label: 'TER' },
-  VENT: { bg: 'bg-[#2b8a3e] text-[#ebfbee]', label: 'VNT' },
-  DIVIN: { bg: 'bg-[#b45309] text-[#fef08a]', label: 'DIV' },
+const ATTRIBUTE_BADGE: Record<MonsterAttribute, { bg: string; ring: string; label: string; symbol: string }> = {
+  LUMIÈRE: { bg: 'bg-[#e8c547] text-[#1c1404]', ring: 'border-amber-100 shadow-[0_0_8px_rgba(250,204,21,0.75)]', label: 'LUM', symbol: '✦' },
+  TÉNÈBRES: { bg: 'bg-[#5b216b] text-[#f5d0fe]', ring: 'border-fuchsia-300 shadow-[0_0_8px_rgba(217,70,239,0.75)]', label: 'TÉN', symbol: '☾' },
+  FEU: { bg: 'bg-[#c92a2a] text-[#fff5f5]', ring: 'border-orange-300 shadow-[0_0_8px_rgba(249,115,22,0.75)]', label: 'FEU', symbol: '🜂' },
+  EAU: { bg: 'bg-[#1971c2] text-[#e7f5ff]', ring: 'border-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.75)]', label: 'EAU', symbol: '🜄' },
+  TERRE: { bg: 'bg-[#7f5539] text-[#fef3c7]', ring: 'border-amber-400/80 shadow-[0_0_6px_rgba(217,119,6,0.6)]', label: 'TER', symbol: '❖' },
+  VENT: { bg: 'bg-[#2b8a3e] text-[#ebfbee]', ring: 'border-emerald-300 shadow-[0_0_8px_rgba(52,211,153,0.75)]', label: 'VNT', symbol: '🜁' },
+  DIVIN: { bg: 'bg-[#b45309] text-[#fef08a]', ring: 'border-yellow-200 shadow-[0_0_12px_rgba(250,204,21,0.95)]', label: 'DIV', symbol: '☀' },
 };
 
 const SIZE_CLASSES: Record<NonNullable<CardVisualProps['size']>, string> = {
@@ -249,8 +249,18 @@ export function CardVisual({
   const shownDef = effectiveDef ?? card.def;
   const atkBuffed = effectiveAtk !== undefined && card.atk !== undefined && effectiveAtk > card.atk;
   const atkDebuffed = effectiveAtk !== undefined && card.atk !== undefined && effectiveAtk < card.atk;
+  const defBuffed = effectiveDef !== undefined && card.def !== undefined && effectiveDef > card.def;
+  const defDebuffed = effectiveDef !== undefined && card.def !== undefined && effectiveDef < card.def;
   const attrMeta = card.attribute ? ATTRIBUTE_BADGE[card.attribute] : null;
   const starCount = card.category === 'XYZ' ? (card.rank ?? 4) : (card.level ?? 0);
+  const rarityMedallionClasses: Record<CardDefinition['rarity'], string> = {
+    N: 'bg-slate-800/90 text-slate-300 border-slate-500/70',
+    R: 'bg-sky-900/90 text-sky-200 border-sky-400/80',
+    SR: 'bg-amber-900/95 text-amber-200 border-amber-300 shadow-[0_0_6px_rgba(250,204,21,0.5)]',
+    UR: 'bg-gradient-to-r from-amber-500 to-yellow-300 text-slate-950 border-white shadow-[0_0_8px_rgba(250,204,21,0.85)]',
+    SHR: 'bg-gradient-to-r from-fuchsia-500 via-amber-300 to-cyan-300 text-slate-950 border-white shadow-[0_0_10px_rgba(217,70,239,0.9)]',
+    FAN: 'bg-gradient-to-r from-emerald-400 via-amber-300 to-teal-300 text-slate-950 border-white shadow-[0_0_10px_rgba(16,185,129,0.9)]',
+  };
 
   return (
     <button
@@ -303,19 +313,22 @@ export function CardVisual({
         </span>
         {!isCompactSize && (
           <span
-            className={`w-[18px] h-[18px] rounded-full shrink-0 flex items-center justify-center text-[7px] font-bold border border-white/40 shadow-sm ${
+            className={`w-[19px] h-[19px] rounded-full shrink-0 flex items-center justify-center text-[7px] font-black border ${
               card.category === 'SPELL'
-                ? 'bg-[#127a68] text-white'
+                ? 'bg-[#127a68] text-white border-emerald-200 shadow-[0_0_8px_rgba(16,185,129,0.7)]'
                 : card.category === 'TRAP'
-                  ? 'bg-[#942162] text-white'
-                  : attrMeta?.bg ?? 'bg-slate-800 text-white'
+                  ? 'bg-[#942162] text-white border-pink-200 shadow-[0_0_8px_rgba(236,72,153,0.7)]'
+                  : `${attrMeta?.bg ?? 'bg-slate-800 text-white'} ${attrMeta?.ring ?? 'border-white/40'}`
             }`}
+            title={card.attribute ?? card.category}
           >
             {card.category === 'SPELL'
               ? 'MAG'
               : card.category === 'TRAP'
                 ? 'PIÈ'
-                : attrMeta?.label ?? '★'}
+                : size === 'lg'
+                  ? `${attrMeta?.symbol ?? ''}${attrMeta?.label ?? '★'}`
+                  : attrMeta?.label ?? '★'}
           </span>
         )}
       </div>
@@ -360,12 +373,41 @@ export function CardVisual({
       )}
 
       {/* 3. Official Cropped Card Illustration inside recessed silver/gold art frame */}
-      <div className="relative z-10 w-full flex-1 min-h-0 p-[2px] bg-[#1a1612] border border-[#d4a437]/70 rounded-[2px] shadow-inner">
+      <div
+        className={`relative z-10 w-full flex-1 min-h-0 p-[2px] bg-[#1a1612] border rounded-[2px] shadow-inner ${
+          card.rarity === 'FAN'
+            ? 'border-emerald-300/90 shadow-[inset_0_0_12px_rgba(16,185,129,0.45)]'
+            : card.rarity === 'SHR'
+              ? 'border-fuchsia-300/90 shadow-[inset_0_0_12px_rgba(217,70,239,0.45)]'
+              : 'border-[#d4a437]/70'
+        }`}
+      >
         <CardArtwork card={card} className="w-full h-full rounded-[1px]" />
         {/* Xyz Material overlay counter when on field */}
         {xyzMaterialCount > 0 && (
           <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/85 border border-amber-400 text-[9px] font-mono-num font-bold text-amber-300">
             XYZ ×{xyzMaterialCount}
+          </div>
+        )}
+        {/* Engraved Rarity Medallion on bottom-left of art frame (Element 4) */}
+        {!isCompactSize && (
+          <div
+            data-testid="card-rarity-medallion"
+            className={`pointer-events-none absolute bottom-1 left-1 px-1 py-[0.5px] rounded-[2px] border font-mono-num text-[6.5px] font-black tracking-wider uppercase ${rarityMedallionClasses[card.rarity]}`}
+          >
+            {card.rarity}
+          </div>
+        )}
+        {/* Ultra-Rare Corner Emblem for SHR & FAN cards */}
+        {(card.rarity === 'SHR' || card.rarity === 'FAN') && !isCompactSize && !card.isTuner && (
+          <div
+            className={`absolute top-1 left-1 px-1 py-[1px] rounded-[2px] border text-[6.5px] font-display font-black tracking-wider uppercase shadow ${
+              card.rarity === 'FAN'
+                ? 'bg-[#03221c]/95 border-amber-300 text-emerald-200'
+                : 'bg-[#2a0738]/95 border-amber-300 text-fuchsia-200'
+            }`}
+          >
+            ★ {card.rarity}
           </div>
         )}
         {/* FanCard Community Creator Corner Mark */}
@@ -416,7 +458,7 @@ export function CardVisual({
         </div>
       )}
 
-      {/* 5. Authentic ATK / DEF Bar */}
+      {/* 5. Authentic ATK / DEF Bar with ▲/▼ Modification Indicators (Element 4) */}
       {shownAtk !== undefined ? (
         <div
           className={`relative z-10 mt-0.5 flex items-center justify-between gap-0.5 px-1 py-[1.5px] rounded-[2px] border font-mono-num font-bold whitespace-nowrap ${
@@ -430,7 +472,7 @@ export function CardVisual({
           <span
             className={
               atkBuffed
-                ? 'text-cyan-400'
+                ? 'text-emerald-400'
                 : atkDebuffed
                   ? 'text-rose-400'
                   : size === 'lg'
@@ -438,9 +480,21 @@ export function CardVisual({
                     : 'text-[#fef08a]'
             }
           >
+            {atkBuffed ? '▲' : atkDebuffed ? '▼' : ''}
             {isCompactSize ? shownAtk : size === 'sm' ? `ATK ${shownAtk}` : `ATK/${shownAtk}`}
           </span>
-          <span className={size === 'lg' ? 'text-[#3f2e18]' : 'text-slate-200'}>
+          <span
+            className={
+              defBuffed
+                ? 'text-emerald-400'
+                : defDebuffed
+                  ? 'text-rose-400'
+                  : size === 'lg'
+                    ? 'text-[#3f2e18]'
+                    : 'text-slate-200'
+            }
+          >
+            {defBuffed ? '▲' : defDebuffed ? '▼' : ''}
             {card.category === 'LINK'
               ? `L-${card.linkRating}`
               : isCompactSize

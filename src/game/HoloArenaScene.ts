@@ -100,6 +100,9 @@ interface DyingHologram {
   duration: number;
   gyPos: THREE.Vector3;
   shatterColor: string;
+  elementAccent: string;
+  isBossDeath: boolean;
+  midBurstTriggered: boolean;
 }
 
 interface ActiveSpellCard3D {
@@ -218,6 +221,15 @@ const ARENA_THEMES: Record<
     accent: 0x10b981,
     secondary: 0x22d3ee,
     rim: 0x34d399,
+  },
+  nordic_frost: {
+    bg: 0x04101f,
+    matBase: '#071b33',
+    grid: '#38bdf8',
+    gold: '#7dd3fc',
+    accent: 0x38bdf8,
+    secondary: 0x2dd4bf,
+    rim: 0x67e8f9,
   },
 };
 
@@ -576,6 +588,9 @@ export class HoloArenaScene {
   private dragSlamTargetX = 0;
   private dragSlamTargetZ = 1.62;
   private dragSlamRingTimer = 0;
+  private universeDecorGroup = new THREE.Group();
+  private pGyTopCardId: string | null = null;
+  private oGyTopCardId: string | null = null;
 
   constructor(
     container: HTMLElement,
@@ -1315,6 +1330,233 @@ export class HoloArenaScene {
     critRing.position.y = -0.35;
     this.criticalCrackGroup.add(critRing);
     this.arenaRoot.add(this.criticalCrackGroup);
+
+    // 9. Multi-Universe 3D Environmental Architecture Group
+    this.arenaRoot.add(this.universeDecorGroup);
+    this.rebuildUniverseDecor(this.currentSkin, theme);
+  }
+
+  private rebuildUniverseDecor(
+    skin: ArenaSkinId,
+    theme: { accent: number; secondary: number; rim: number }
+  ): void {
+    while (this.universeDecorGroup.children.length > 0) {
+      const child = this.universeDecorGroup.children[0];
+      this.universeDecorGroup.remove(child);
+    }
+
+    if (skin === 'pharaoh_sanctuary' || skin === 'millennium_gold') {
+      // Universe 1: Sanctuaire Égyptien Millénaire — Step Pyramids, Solar Obelisks & Floating Millennium Eye
+      const sandstoneMat = new THREE.MeshStandardMaterial({
+        color: 0xc28e38,
+        roughness: 0.45,
+        metalness: 0.35,
+      });
+      const goldTrimMat = new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.55,
+        metalness: 0.85,
+        roughness: 0.2,
+      });
+      for (const [px, pz, scale] of [
+        [-19, -24, 1.35],
+        [19, -24, 1.35],
+        [0, -30, 1.85],
+      ] as const) {
+        const pyr = new THREE.Mesh(new THREE.ConeGeometry(5.2 * scale, 6.8 * scale, 4), sandstoneMat);
+        pyr.rotation.y = Math.PI / 4;
+        pyr.position.set(px, 2.2 * scale, pz);
+        this.universeDecorGroup.add(pyr);
+
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(1.4 * scale, 1.9 * scale, 4), goldTrimMat);
+        cap.rotation.y = Math.PI / 4;
+        cap.position.set(px, 5.1 * scale, pz);
+        this.universeDecorGroup.add(cap);
+      }
+
+      // Levitating Solar Disk behind opponent
+      const sunRing = new THREE.Mesh(
+        new THREE.TorusGeometry(4.2, 0.24, 12, 36),
+        goldTrimMat
+      );
+      sunRing.position.set(0, 8.8, -19.5);
+      this.universeDecorGroup.add(sunRing);
+    } else if (skin === 'kaibacorp_cyan') {
+      // Universe 2: Toit de la Tour KaibaCorp — Neon Skyscrapers, Holographic Ring & Helipad Beams
+      const towerMat = new THREE.MeshStandardMaterial({
+        color: 0x09192e,
+        roughness: 0.25,
+        metalness: 0.85,
+      });
+      const neonCyanMat = new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.82,
+      });
+      const skyscraperCoords: Array<[number, number, number, number]> = [
+        [-21, -20, 3.6, 18],
+        [-14, -25, 4.2, 23],
+        [14, -25, 4.2, 23],
+        [21, -20, 3.6, 18],
+        [-24, -8, 3.2, 15],
+        [24, -8, 3.2, 15],
+      ];
+      for (const [sx, sz, w, h] of skyscraperCoords) {
+        const bld = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), towerMat);
+        bld.position.set(sx, h / 2 - 4, sz);
+        this.universeDecorGroup.add(bld);
+
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.35, w + 0.12), neonCyanMat);
+        strip.position.set(sx, h - 4.4, sz);
+        this.universeDecorGroup.add(strip);
+      }
+
+      const holoOrbit = new THREE.Mesh(
+        new THREE.TorusGeometry(13.5, 0.14, 10, 48),
+        neonCyanMat
+      );
+      holoOrbit.rotation.x = Math.PI / 2;
+      holoOrbit.position.y = 4.2;
+      this.universeDecorGroup.add(holoOrbit);
+    } else if (skin === 'shadow_realm_void') {
+      // Universe 3: Royaume des Ombres — Floating Basalt Islands, Chains & Dimensional Vortex Portal
+      const islandMat = new THREE.MeshStandardMaterial({
+        color: 0x1e0b36,
+        roughness: 0.7,
+        metalness: 0.25,
+      });
+      const portalMat = new THREE.MeshBasicMaterial({
+        color: 0xc084fc,
+        transparent: true,
+        opacity: 0.75,
+        side: THREE.DoubleSide,
+      });
+      const islands: Array<[number, number, number, number]> = [
+        [-15, 3.2, -14, 2.6],
+        [15, 3.6, -14, 2.8],
+        [-18, 1.8, 4, 2.1],
+        [18, 2.1, 4, 2.2],
+        [0, 5.2, -22, 3.8],
+      ];
+      for (const [ix, iy, iz, rad] of islands) {
+        const rock = new THREE.Mesh(new THREE.ConeGeometry(rad, rad * 1.6, 6), islandMat);
+        rock.rotation.x = Math.PI;
+        rock.position.set(ix, iy, iz);
+        this.universeDecorGroup.add(rock);
+      }
+
+      const vortexOuter = new THREE.Mesh(new THREE.RingGeometry(3.6, 5.4, 36), portalMat);
+      vortexOuter.position.set(0, 7.8, -19.5);
+      this.universeDecorGroup.add(vortexOuter);
+    } else if (skin === 'battle_city_crimson') {
+      // Universe 4: Sanctuaire Draconique Volcanique — Obsidian Fangs & Incandescent Lava Rings
+      const obsidianMat = new THREE.MeshStandardMaterial({
+        color: 0x1f090d,
+        roughness: 0.45,
+        metalness: 0.55,
+      });
+      const magmaMat = new THREE.MeshBasicMaterial({
+        color: 0xf43f5e,
+        transparent: true,
+        opacity: 0.85,
+      });
+      for (let i = 0; i < 8; i++) {
+        const angle = (i / 8) * Math.PI * 2;
+        const r = 16.5;
+        const fang = new THREE.Mesh(new THREE.ConeGeometry(1.6, 7.5, 5), obsidianMat);
+        fang.position.set(Math.cos(angle) * r, 2.4, Math.sin(angle) * r - 2);
+        fang.rotation.z = (Math.cos(angle) * -0.22);
+        this.universeDecorGroup.add(fang);
+      }
+      const lavaPool = new THREE.Mesh(new THREE.RingGeometry(10.5, 13.8, 40), magmaMat);
+      lavaPool.rotation.x = -Math.PI / 2;
+      lavaPool.position.y = -1.45;
+      this.universeDecorGroup.add(lavaPool);
+    } else if (skin === 'cyber_dome') {
+      // Universe 5: Citadelle Spatiale Cyber-Numérique — Hexagonal Data Gateways & Orbital Rings
+      const cyberMat = new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.72,
+        wireframe: true,
+      });
+      const coreGate = new THREE.Mesh(new THREE.TorusGeometry(6.2, 0.28, 8, 6), cyberMat);
+      coreGate.position.set(0, 6.4, -18.5);
+      this.universeDecorGroup.add(coreGate);
+
+      const orbitalRing = new THREE.Mesh(new THREE.TorusGeometry(15.2, 0.16, 8, 48), cyberMat);
+      orbitalRing.rotation.x = Math.PI / 2.3;
+      orbitalRing.position.y = 2.5;
+      this.universeDecorGroup.add(orbitalRing);
+    } else if (skin === 'nordic_frost') {
+      // Universe 6: Temple de Glace Nordique — Crystalline Ice Spires & Boreal Aurora Ribbon
+      const crystalMat = new THREE.MeshStandardMaterial({
+        color: 0x7dd3fc,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.65,
+        roughness: 0.15,
+        metalness: 0.75,
+        transparent: true,
+        opacity: 0.88,
+      });
+      const auroraMat = new THREE.MeshBasicMaterial({
+        color: 0x2dd4bf,
+        transparent: true,
+        opacity: 0.35,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+      });
+      const spireCoords: Array<[number, number, number]> = [
+        [-15, -14, 7.5],
+        [-11, -18, 9.2],
+        [11, -18, 9.2],
+        [15, -14, 7.5],
+        [-17, 2, 6.0],
+        [17, 2, 6.0],
+      ];
+      for (const [cx, cz, h] of spireCoords) {
+        const crystal = new THREE.Mesh(new THREE.ConeGeometry(1.45, h, 6), crystalMat);
+        crystal.position.set(cx, h / 2 - 1.2, cz);
+        this.universeDecorGroup.add(crystal);
+      }
+
+      const auroraArch = new THREE.Mesh(
+        new THREE.CylinderGeometry(18, 18, 4.5, 32, 1, true, Math.PI * 0.65, Math.PI * 0.7),
+        auroraMat
+      );
+      auroraArch.position.set(0, 9.2, -4);
+      this.universeDecorGroup.add(auroraArch);
+    }
+
+    // Shared Universe Perimeter Energy Ring & Twin Accent Beacons (Element 5)
+    const energyRingMat = new THREE.MeshBasicMaterial({
+      color: theme.accent,
+      transparent: true,
+      opacity: 0.38,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const outerHaloRing = new THREE.Mesh(
+      new THREE.TorusGeometry(11.8, 0.08, 8, 64),
+      energyRingMat
+    );
+    outerHaloRing.rotation.x = Math.PI / 2;
+    outerHaloRing.position.y = 0.08;
+    this.universeDecorGroup.add(outerHaloRing);
+
+    const beaconMat = new THREE.MeshBasicMaterial({
+      color: theme.secondary,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    for (const bx of [-10.8, 10.8]) {
+      const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), beaconMat);
+      beacon.position.set(bx, 3.4, -8.5);
+      this.universeDecorGroup.add(beacon);
+    }
   }
 
   private getMonsterZoneWorldPosition(
@@ -2389,9 +2631,10 @@ export class HoloArenaScene {
     // 1. Update arena theme if changed
     if (state.arenaSkin !== this.currentSkin) {
       this.currentSkin = state.arenaSkin;
-      const theme = ARENA_THEMES[state.arenaSkin];
+      const theme = ARENA_THEMES[state.arenaSkin] ?? ARENA_THEMES.millennium_gold;
       this.scene.background = new THREE.Color(theme.bg);
       this.scene.fog = new THREE.FogExp2(theme.bg, 0.0115);
+      this.rebuildUniverseDecor(state.arenaSkin, theme);
       if (this.matMesh) {
         const mat = this.matMesh.material as THREE.MeshStandardMaterial;
         const oldMap = mat.map;
@@ -2417,7 +2660,7 @@ export class HoloArenaScene {
       }
     }
 
-    // 2. Update 3D physical stack heights dynamically (Deck, Extra, GY)
+    // 2. Update 3D physical stack heights dynamically (Deck, Extra, GY) + top Graveyard card face-up texture!
     const scaleStack = (mesh: THREE.Mesh | undefined, count: number) => {
       if (!mesh) return;
       mesh.visible = count > 0;
@@ -2431,6 +2674,29 @@ export class HoloArenaScene {
     scaleStack(this.stackMeshes.oDeck, state.players.opponent.deck.length);
     scaleStack(this.stackMeshes.oExtra, state.players.opponent.extraDeck.length);
     scaleStack(this.stackMeshes.oGy, state.players.opponent.graveyard.length);
+
+    const pTopGy =
+      state.players.player.graveyard[state.players.player.graveyard.length - 1]?.cardId ?? null;
+    if (pTopGy !== this.pGyTopCardId && this.stackMeshes.pGy) {
+      this.pGyTopCardId = pTopGy;
+      const mats = this.stackMeshes.pGy.material as THREE.MeshStandardMaterial[];
+      if (Array.isArray(mats) && mats[2]) {
+        mats[2].map = pTopGy ? this.getOfficialTexture(pTopGy) : null;
+        mats[2].color.setHex(pTopGy ? 0xffffff : 0x64748b);
+        mats[2].needsUpdate = true;
+      }
+    }
+    const oTopGy =
+      state.players.opponent.graveyard[state.players.opponent.graveyard.length - 1]?.cardId ?? null;
+    if (oTopGy !== this.oGyTopCardId && this.stackMeshes.oGy) {
+      this.oGyTopCardId = oTopGy;
+      const mats = this.stackMeshes.oGy.material as THREE.MeshStandardMaterial[];
+      if (Array.isArray(mats) && mats[2]) {
+        mats[2].map = oTopGy ? this.getOfficialTexture(oTopGy) : null;
+        mats[2].color.setHex(oTopGy ? 0xffffff : 0x64748b);
+        mats[2].needsUpdate = true;
+      }
+    }
 
     // 3. Sync 3D Monsters + Holograms
     const activeKeys = new Set<string>();
@@ -2499,20 +2765,51 @@ export class HoloArenaScene {
           ) {
             this.inspectedZone = null;
           }
+          const isBossDeath = Boolean(
+            deadCard.isEgyptianGod ||
+              deadCard.rarity === 'SHR' ||
+              deadCard.rarity === 'FAN' ||
+              (deadCard.atk ?? 0) >= 2800 ||
+              (deadCard.level ?? 0) >= 7
+          );
+          const elementAccent =
+            deadCard.attribute === 'FEU'
+              ? '#fb923c'
+              : deadCard.attribute === 'EAU'
+                ? '#38bdf8'
+                : deadCard.attribute === 'TÉNÈBRES'
+                  ? '#c084fc'
+                  : deadCard.attribute === 'VENT'
+                    ? '#34d399'
+                    : deadCard.attribute === 'TERRE'
+                      ? '#f59e0b'
+                      : '#fef08a';
+
           if (!holo.faceDown && holo.sculptParts && !this.reducedMotion) {
-            // Dramatic 0.42s KO_FALL collapse before shattering into crystalline shards!
+            // Dramatic multi-stage KO_FALL collapse with incandescent body fractures before shattering!
             this.holograms.delete(key);
+            this.spawnEnergyWave(holo.group.position, elementAccent, isBossDeath);
+            if (isBossDeath) {
+              this.trauma = Math.min(1, this.trauma + 0.58);
+              this.fovPunch = -3.4;
+              this.hitstopTimer = Math.max(this.hitstopTimer, 0.075);
+            } else {
+              this.trauma = Math.min(1, this.trauma + 0.28);
+            }
             this.dyingHolograms.push({
               holo,
               elapsed: 0,
-              duration: 0.42,
+              duration: isBossDeath ? 0.72 : 0.48,
               gyPos,
               shatterColor: deadCard.holoColor || '#7dd3fc',
+              elementAccent,
+              isBossDeath,
+              midBurstTriggered: false,
             });
           } else {
             this.spawnGlassShatter(holo.group.position, deadCard.holoColor || '#7dd3fc', gyPos);
-            this.spawnHitSparks(holo.group.position, '#fef08a', true);
-            this.spawnParticleBurst(holo.group.position, 24);
+            this.spawnHitSparks(holo.group.position, elementAccent, true);
+            this.spawnParticleBurst(holo.group.position, 28);
             this.removeHologram(key);
           }
         } else {
@@ -2969,6 +3266,7 @@ export class HoloArenaScene {
 
           const animCtx: HoloAnimContext = {
             elapsed,
+            dt: simDt,
             zoneIndex: holo.zoneIndex,
             state: animState,
             stateProgress,
@@ -2991,7 +3289,7 @@ export class HoloArenaScene {
       }
     });
 
-    // 1a. Animate Dying Holograms in dramatic KO_FALL before shattering into crystalline shards!
+    // 1a. Animate Dying Holograms in dramatic multi-stage KO_FALL (fracture cracks -> lightning overload -> elemental shatter & Graveyard vortex!)
     for (let i = this.dyingHolograms.length - 1; i >= 0; i--) {
       const dying = this.dyingHolograms[i];
       dying.elapsed += simDt;
@@ -3001,16 +3299,61 @@ export class HoloArenaScene {
         dying.holo.sculptParts.uniforms.uHoloGlitch.value = Math.min(1, 0.35 + koProgress * 0.85);
         animateBespoke3DHologram(dying.holo.sculptParts, dying.holo.blueprint, {
           elapsed,
+          dt: simDt,
           zoneIndex: dying.holo.zoneIndex,
           state: 'KO_FALL',
           stateProgress: koProgress,
           isDefense: false,
         });
       }
+      // Mid-collapse energy overload arc bursting from the fracturing body
+      if (!dying.midBurstTriggered && koProgress >= 0.48) {
+        dying.midBurstTriggered = true;
+        const pos = dying.holo.group.position;
+        this.spawnHitSparks(pos, dying.elementAccent, true);
+        this.spawnLightningArc(
+          new THREE.Vector3(pos.x, pos.y + (dying.isBossDeath ? 4.4 : 2.6), pos.z),
+          new THREE.Vector3(pos.x, pos.y + 0.65, pos.z),
+          dying.elementAccent
+        );
+        if (dying.isBossDeath) {
+          this.spawnDivinePillar(pos, dying.elementAccent);
+        }
+      }
       if (dying.elapsed >= dying.duration) {
-        this.spawnGlassShatter(dying.holo.group.position, dying.shatterColor, dying.gyPos);
-        this.spawnHitSparks(dying.holo.group.position, '#fef08a', true);
-        this.spawnParticleBurst(dying.holo.group.position, 28);
+        const pos = dying.holo.group.position;
+        // Ground holographic tile fracture shockwave + expanding elemental ring
+        this.spawnEnergyWave(pos, dying.shatterColor, true);
+        this.spawnMagicCircle(
+          new THREE.Vector3(pos.x, 0.09, pos.z),
+          dying.elementAccent,
+          dying.isBossDeath ? 3.8 : 2.5,
+          dying.isBossDeath ? 1.15 : 0.78
+        );
+        // Dual-layer dense crystalline shatter shards spiralling into the 3D Graveyard
+        this.spawnGlassShatter(pos, dying.shatterColor, dying.gyPos);
+        this.spawnGlassShatter(
+          new THREE.Vector3(pos.x, pos.y + 0.55, pos.z),
+          dying.elementAccent,
+          dying.gyPos
+        );
+        this.spawnImpactExplosion(pos, dying.elementAccent, dying.isBossDeath);
+        this.spawnHitSparks(pos, '#fef08a', true);
+        this.spawnParticleBurst(pos, dying.isBossDeath ? 54 : 36);
+        if (dying.isBossDeath) {
+          this.trauma = Math.min(1, this.trauma + 0.72);
+          this.fovPunch = -4.2;
+          this.spawnLightningArc(
+            new THREE.Vector3(pos.x - 0.8, 6.2, pos.z),
+            pos,
+            '#fef08a'
+          );
+          this.spawnLightningArc(
+            new THREE.Vector3(pos.x + 0.8, 6.2, pos.z),
+            pos,
+            dying.elementAccent
+          );
+        }
         this.disposeHologramGroup(dying.holo.group);
         this.dyingHolograms.splice(i, 1);
       }

@@ -261,3 +261,177 @@ export function planCombatAudioChoreography(input: CombatAudioInput): CombatAudi
     defeatedCries,
   };
 }
+
+export type BackgroundMusicMood =
+  | 'menu_egyptian'
+  | 'player_turn'
+  | 'opponent_turn'
+  | 'battle_phase'
+  | 'critical_boss';
+
+export interface BackgroundMusicMoodInput {
+  inDuel: boolean;
+  duelWinner?: string | null;
+  activePlayer?: 'player' | 'opponent';
+  phase?: 'DP' | 'SP' | 'MP1' | 'BP' | 'MP2' | 'EP';
+  playerLp?: number;
+  opponentLp?: number;
+  fieldMonsterCards?: Array<CardDefinition | undefined>;
+}
+
+export type EpicCombatTrackId =
+  | 'auto_epic'
+  | 'epic_colosseum'
+  | 'epic_overdrive'
+  | 'epic_shadow'
+  | 'epic_gods'
+  | 'epic_kaiba'
+  | 'epic_apocalypse';
+
+export interface EpicCombatTrackMeta {
+  id: EpicCombatTrackId;
+  title: string;
+  assetKey: string;
+  playbackRate: number;
+  baseVolume: number;
+}
+
+export const EPIC_COMBAT_MUSIC_TRACKS: Record<
+  Exclude<EpicCombatTrackId, 'auto_epic'>,
+  EpicCombatTrackMeta
+> = {
+  epic_colosseum: {
+    id: 'epic_colosseum',
+    title: 'Hymne du Pharaon Millénaire',
+    assetKey: 'music_epic_colosseum',
+    playbackRate: 1.02,
+    baseVolume: 0.44,
+  },
+  epic_overdrive: {
+    id: 'epic_overdrive',
+    title: 'Surcharge Solid-Vision',
+    assetKey: 'music_epic_overdrive',
+    playbackRate: 1.05,
+    baseVolume: 0.46,
+  },
+  epic_shadow: {
+    id: 'epic_shadow',
+    title: 'Vortex du Royaume des Ombres',
+    assetKey: 'music_epic_shadow',
+    playbackRate: 1.0,
+    baseVolume: 0.44,
+  },
+  epic_gods: {
+    id: 'epic_gods',
+    title: 'Courroux des Dieux Égyptiens',
+    assetKey: 'music_epic_gods',
+    playbackRate: 1.06,
+    baseVolume: 0.5,
+  },
+  epic_kaiba: {
+    id: 'epic_kaiba',
+    title: 'Assaut Cyber-Draconique',
+    assetKey: 'music_epic_kaiba',
+    playbackRate: 1.05,
+    baseVolume: 0.46,
+  },
+  epic_apocalypse: {
+    id: 'epic_apocalypse',
+    title: 'Apocalypse Battle City',
+    assetKey: 'music_epic_apocalypse',
+    playbackRate: 1.08,
+    baseVolume: 0.5,
+  },
+};
+
+/**
+ * Pure deterministic calculator for the Mob Psycho 100 percentage counter sound signature:
+ * - Rapid-fire psychic telemetry counter ticks (34ms–54ms cadence)
+ * - Rising psychic frequency resonance (1750 Hz -> 2950 Hz) & surging tension rate as the counter rolls
+ * - Psychic telekinetic static layer that intensifies near 100% of the countdown
+ */
+export interface MobPsychoCounterTickParams {
+  tickRate: number;
+  filterFreqHz: number;
+  filterQ: number;
+  tickVolume: number;
+  psychicStaticVolume: number;
+  psychicOvertoneVolume: number;
+  cadenceMs: number;
+}
+
+export function computeMobPsychoCounterTickParams(
+  progress01: number,
+  isCritical = false
+): MobPsychoCounterTickParams {
+  const p = Math.max(0, Math.min(1, progress01));
+  // Mob Psycho 100 percentage counter climbs in psychic pitch tension as the digits spin toward the limit
+  const tickRate = Number((1.14 + p * 0.48 + (isCritical ? 0.1 : 0)).toFixed(3));
+  const filterFreqHz = Math.round(1780 + p * 1220 + (isCritical ? 240 : 0));
+  const filterQ = Number((3.2 + p * 1.4).toFixed(2));
+  const tickVolume = Number(Math.min(0.68, 0.44 + p * 0.14 + (isCritical ? 0.06 : 0)).toFixed(3));
+  const psychicStaticVolume = Number(
+    Math.min(0.36, 0.16 + p * 0.14 + (isCritical ? 0.05 : 0)).toFixed(3)
+  );
+  const psychicOvertoneVolume =
+    p >= 0.55 || isCritical ? Number(Math.min(0.34, 0.14 + p * 0.16).toFixed(3)) : 0;
+  // Rapid-fire machine-gun counter cadence (35ms during fast spin, 52ms right before final psychic lock-in)
+  const cadenceMs = p < 0.84 ? 35 : 52;
+
+  return {
+    tickRate,
+    filterFreqHz,
+    filterQ,
+    tickVolume,
+    psychicStaticVolume,
+    psychicOvertoneVolume,
+    cadenceMs,
+  };
+}
+
+/**
+ * Pure deterministic Soundtrack Director resolving the exact active BGM mood:
+ * - Outside duel -> 'menu_egyptian' (mystical Egyptian calm ambience)
+ * - In duel priority:
+ *   1. 'critical_boss' if min(LP) <= 2000 OR an Egyptian God / Boss (>=3000 ATK or Extra Deck >=2800 ATK) is active on field
+ *   2. 'battle_phase' during Battle Phase ('BP')
+ *   3. 'opponent_turn' during opponent's non-BP turn
+ *   4. 'player_turn' during player's strategic turn
+ */
+export function resolveBackgroundMusicMood(
+  input: BackgroundMusicMoodInput
+): BackgroundMusicMood {
+  if (!input.inDuel || input.duelWinner) {
+    return 'menu_egyptian';
+  }
+
+  const minLp = Math.min(input.playerLp ?? 8000, input.opponentLp ?? 8000);
+  const hasBossOnField = (input.fieldMonsterCards ?? []).some((card) => {
+    if (!card) return false;
+    if (card.isEgyptianGod || card.rarity === 'SHR' || card.rarity === 'FAN') return true;
+    const atk = card.atk ?? 0;
+    if (atk >= 3000) return true;
+    if (
+      (card.category === 'FUSION' ||
+        card.category === 'SYNCHRO' ||
+        card.category === 'XYZ' ||
+        card.category === 'LINK') &&
+      atk >= 2800
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  if (minLp <= 2000 || hasBossOnField) {
+    return 'critical_boss';
+  }
+  if (input.phase === 'BP') {
+    return 'battle_phase';
+  }
+  if (input.activePlayer === 'opponent') {
+    return 'opponent_turn';
+  }
+  return 'player_turn';
+}
+
