@@ -8,12 +8,20 @@
 //   metallic sword slashes + heavy explosions, and KaibaCorp mechanical clicks + real paper card slide.
 
 import {
+  computeExtraSummonAudioPlan,
+  computeImpactDuckingEnvelope,
   computeMobPsychoCounterTickParams,
   EPIC_COMBAT_MUSIC_TRACKS,
+  getArenaAcousticProfile,
+  getAudioMasteringPreset,
+  type ArenaAcousticProfile,
+  type AudioMasteringPresetId,
   type BackgroundMusicMood,
   type CombatAudioPlan,
   type DefeatedMonsterCryPlan,
   type EpicCombatTrackId,
+  type ExtraSummonCategory,
+  type ImpactDuckSeverity,
 } from './combatAudioLogic';
 
 export type MusicIntensity =
@@ -128,6 +136,91 @@ const MUSIC_PLAYBACK_RATE_BY_MOOD: Record<BackgroundMusicMood, number> = {
   critical_boss: 1.08,
 };
 
+const PRIORITY_SFX_KEYS: SfxAssetKey[] = [
+  'sfx_ui_click',
+  'sfx_card_flip',
+  'sfx_card_slam',
+  'sfx_heavy_punch',
+  'sfx_electric_surge',
+  'sfx_mystic_rumble',
+  'sfx_crystal_chime',
+  'sfx_sword',
+  'sfx_clash',
+  'sfx_explosion',
+  'sfx_glass',
+  'sfx_laser',
+  'sfx_power_up',
+  'sfx_mob_counter_tick',
+];
+
+function makeWarmSaturationCurve(drive: number): Float32Array<ArrayBuffer> {
+  const samples = 1024;
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  const k = Math.max(0.01, drive) * 4.2;
+  const norm = Math.tanh(k) || 1;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    curve[i] = Math.tanh(x * k) / norm;
+  }
+  return curve;
+}
+
+function buildArenaImpulseResponse(
+  ctx: AudioContext,
+  profile: ArenaAcousticProfile
+): AudioBuffer {
+  const sampleRate = ctx.sampleRate || 44100;
+  const length = Math.max(
+    Math.floor(sampleRate * 0.35),
+    Math.min(Math.floor(sampleRate * 2.6), Math.floor(sampleRate * profile.decaySec))
+  );
+  const buffer = ctx.createBuffer(2, length, sampleRate);
+  const preDelaySamples = Math.min(
+    Math.floor(length * 0.2),
+    Math.floor((profile.preDelayMs / 1000) * sampleRate)
+  );
+  const earlyEnd = Math.min(length, preDelaySamples + Math.floor(sampleRate * 0.095));
+
+  // Deterministic LCG PRNG so every arena impulse is ultra-clean & reproducible
+  let seed = 1337 + profile.label.length * 97 + Math.round(profile.decaySec * 1000);
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    let lpState = 0;
+    const dampAlpha = Math.max(0.12, Math.min(0.88, profile.highCutHz / 11000));
+    const shimmerGain = profile.shimmer * 0.24;
+
+    for (let i = preDelaySamples; i < length; i++) {
+      const t = (i - preDelaySamples) / Math.max(1, length - preDelaySamples);
+      // Dual-slope room decay (crisp early body + lush late hall tail)
+      const env = Math.pow(1 - t, 2.35) * 0.78 + Math.pow(1 - t, 4.8) * 0.34;
+      let sample = nextRand();
+
+      // Sculpted early reflections cluster for authentic architectural space
+      if (i < earlyEnd) {
+        const tapGate = ((i + ch * 173) % 211) < Math.round(32 * profile.earlyReflectionDensity) ? 1.55 : 0.48;
+        sample *= tapGate;
+      }
+
+      // Gentle stereo decorrelation & subtle crystal shimmer modulation on icy/quantum arenas
+      if (shimmerGain > 0.01) {
+        const mod = Math.sin(t * Math.PI * (ch === 0 ? 18 : 23) + ch * 1.4);
+        sample += mod * shimmerGain * Math.pow(1 - t, 2.0);
+      }
+
+      // One-pole lowpass progressive air absorption over the tail
+      const alpha = Math.max(0.06, dampAlpha * (1 - t * 0.55));
+      lpState = lpState + alpha * (sample - lpState);
+      data[i] = lpState * env * 0.52;
+    }
+  }
+  return buffer;
+}
+
 class HoloSoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -136,6 +229,12 @@ class HoloSoundEngine {
   private sfxVolumeScale = 1.0;
   private musicVolumeScale = 1.0;
   private musicDuckScale = 1.0;
+  private impactDuckScale = 1.0;
+  private impactDuckTimer: number | null = null;
+  private impactDuckReleaseInterval: number | null = null;
+  private masteringPresetId: AudioMasteringPresetId = 'imax_stadium';
+  private activeArenaSkin = 'pharaoh_sanctuary';
+  private sfxPreloadTriggered = false;
 
   // Prefetched raw MP3 bytes (fetched immediately on load without requiring user gesture)
   private rawBytesCache = new Map<SfxAssetKey, ArrayBuffer>();
@@ -246,6 +345,7 @@ class HoloSoundEngine {
       for (const key of this.rawBytesCache.keys()) {
         void this.decodeBuffer(key);
       }
+      this.kickoffPrioritizedSfxPreload();
       this.getOrCreateMusicElement(this.musicIntensity);
     }
     this.ensureMusicWatchdog();
@@ -254,7 +354,32 @@ class HoloSoundEngine {
     }
   }
 
+  /** Eagerly preloads & decodes priority SFX after first gesture so 100% of cues use full Web Audio DSP */
+  private kickoffPrioritizedSfxPreload(): void {
+    if (this.sfxPreloadTriggered || typeof window === 'undefined') return;
+    this.sfxPreloadTriggered = true;
+    for (const key of PRIORITY_SFX_KEYS) {
+      void this.decodeBuffer(key);
+    }
+    const remaining = PRELOAD_SFX_KEYS.filter((k) => !PRIORITY_SFX_KEYS.includes(k));
+    window.setTimeout(() => {
+      for (const key of remaining) {
+        void this.decodeBuffer(key);
+      }
+    }, 450);
+  }
+
   private masterBus: AudioNode | null = null;
+  private eqSubBass: BiquadFilterNode | null = null;
+  private eqClarityScoop: BiquadFilterNode | null = null;
+  private eqAirPresence: BiquadFilterNode | null = null;
+  private masterSaturator: WaveShaperNode | null = null;
+  private masterCompressor: DynamicsCompressorNode | null = null;
+  private reverbConvolver: ConvolverNode | null = null;
+  private reverbLowCut: BiquadFilterNode | null = null;
+  private reverbHighCut: BiquadFilterNode | null = null;
+  private reverbWetGain: GainNode | null = null;
+  private reverbIrCache = new Map<string, AudioBuffer>();
   private lastRiserTriggerTime = 0;
   private criticalLowLpActive = false;
   private criticalHeartbeatInterval: number | null = null;
@@ -273,38 +398,91 @@ class HoloSoundEngine {
     }
     if (!this.masterBus && this.ctx) {
       try {
+        const preset = getAudioMasteringPreset(this.masteringPresetId);
+        const arenaProfile = getArenaAcousticProfile(this.activeArenaSkin);
+
+        // 1. 3-Band Studio Mastering Console EQ (Sub Punch + Mud Scoop + Crisp Air)
         const subBass = this.ctx.createBiquadFilter();
         subBass.type = 'lowshelf';
-        subBass.frequency.value = 88;
-        subBass.gain.value = 6.2;
+        subBass.frequency.value = 78;
+        subBass.gain.value = preset.subBassGainDb;
 
+        const clarityScoop = this.ctx.createBiquadFilter();
+        clarityScoop.type = 'peaking';
+        clarityScoop.frequency.value = 320;
+        clarityScoop.Q.value = 1.1;
+        clarityScoop.gain.value = preset.clarityScoopDb;
+
+        const airPresence = this.ctx.createBiquadFilter();
+        airPresence.type = 'highshelf';
+        airPresence.frequency.value = 6800;
+        airPresence.gain.value = preset.airPresenceDb;
+
+        // 2. Analog Cinema Warmth Soft-Clipper (WaveShaper)
+        const saturator = this.ctx.createWaveShaper();
+        saturator.curve = makeWarmSaturationCurve(preset.saturationDrive);
+        saturator.oversample = '2x';
+
+        // 3. Dual-Stage Dynamics (Glue Compressor -> Brickwall Safety Limiter)
         const compressor = this.ctx.createDynamicsCompressor();
-        compressor.threshold.value = -13;
-        compressor.knee.value = 16;
-        compressor.ratio.value = 4.5;
-        compressor.attack.value = 0.0025;
-        compressor.release.value = 0.2;
+        compressor.threshold.value = preset.compressorThresholdDb;
+        compressor.knee.value = 14;
+        compressor.ratio.value = preset.compressorRatio;
+        compressor.attack.value = 0.003;
+        compressor.release.value = 0.19;
 
-        // KaibaCorp Colosseum Stadium Acoustic Reflection (short 65ms slapback + 145ms tail)
-        const stadiumDelay = this.ctx.createDelay(0.5);
-        stadiumDelay.delayTime.value = 0.068;
-        const feedbackGain = this.ctx.createGain();
-        feedbackGain.gain.value = 0.21;
-        const wetFilter = this.ctx.createBiquadFilter();
-        wetFilter.type = 'lowpass';
-        wetFilter.frequency.value = 2600;
-        const wetGain = this.ctx.createGain();
-        wetGain.gain.value = 0.22;
+        const brickwallLimiter = this.ctx.createDynamicsCompressor();
+        brickwallLimiter.threshold.value = -1.5;
+        brickwallLimiter.knee.value = 2;
+        brickwallLimiter.ratio.value = 20;
+        brickwallLimiter.attack.value = 0.001;
+        brickwallLimiter.release.value = 0.08;
 
-        subBass.connect(compressor);
-        subBass.connect(stadiumDelay);
-        stadiumDelay.connect(wetFilter);
-        wetFilter.connect(feedbackGain);
-        feedbackGain.connect(stadiumDelay);
-        wetFilter.connect(wetGain);
-        wetGain.connect(compressor);
+        // 4. Parallel Stereo Procedural Convolution Reverb (6-Arena Acoustic Space)
+        const convolver = this.ctx.createConvolver();
+        let irBuf = this.reverbIrCache.get(arenaProfile.skinId);
+        if (!irBuf) {
+          irBuf = buildArenaImpulseResponse(this.ctx, arenaProfile);
+          this.reverbIrCache.set(arenaProfile.skinId, irBuf);
+        }
+        convolver.buffer = irBuf;
 
-        compressor.connect(this.ctx.destination);
+        const reverbLowCut = this.ctx.createBiquadFilter();
+        reverbLowCut.type = 'highpass';
+        reverbLowCut.frequency.value = arenaProfile.lowCutHz;
+
+        const reverbHighCut = this.ctx.createBiquadFilter();
+        reverbHighCut.type = 'lowpass';
+        reverbHighCut.frequency.value = arenaProfile.highCutHz;
+
+        const reverbWetGain = this.ctx.createGain();
+        reverbWetGain.gain.value = Math.min(0.45, arenaProfile.wetMix * preset.reverbWetScale);
+
+        // Dry path: subBass -> clarityScoop -> airPresence -> saturator -> compressor -> limiter -> out
+        subBass.connect(clarityScoop);
+        clarityScoop.connect(airPresence);
+        airPresence.connect(saturator);
+        saturator.connect(compressor);
+
+        // Wet parallel send: airPresence -> lowCut -> convolver -> highCut -> wetGain -> compressor
+        airPresence.connect(reverbLowCut);
+        reverbLowCut.connect(convolver);
+        convolver.connect(reverbHighCut);
+        reverbHighCut.connect(reverbWetGain);
+        reverbWetGain.connect(compressor);
+
+        compressor.connect(brickwallLimiter);
+        brickwallLimiter.connect(this.ctx.destination);
+
+        this.eqSubBass = subBass;
+        this.eqClarityScoop = clarityScoop;
+        this.eqAirPresence = airPresence;
+        this.masterSaturator = saturator;
+        this.masterCompressor = compressor;
+        this.reverbConvolver = convolver;
+        this.reverbLowCut = reverbLowCut;
+        this.reverbHighCut = reverbHighCut;
+        this.reverbWetGain = reverbWetGain;
         this.masterBus = subBass;
       } catch {
         this.masterBus = this.ctx.destination;
@@ -313,11 +491,143 @@ class HoloSoundEngine {
     return this.ctx;
   }
 
+  public getMasteringPreset(): AudioMasteringPresetId {
+    return this.masteringPresetId;
+  }
+
+  public setMasteringPreset(presetId: AudioMasteringPresetId): void {
+    this.masteringPresetId = presetId;
+    const preset = getAudioMasteringPreset(presetId);
+    const arenaProfile = getArenaAcousticProfile(this.activeArenaSkin);
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.eqSubBass) this.eqSubBass.gain.setTargetAtTime(preset.subBassGainDb, now, 0.04);
+      if (this.eqClarityScoop) {
+        this.eqClarityScoop.gain.setTargetAtTime(preset.clarityScoopDb, now, 0.04);
+      }
+      if (this.eqAirPresence) {
+        this.eqAirPresence.gain.setTargetAtTime(preset.airPresenceDb, now, 0.04);
+      }
+      if (this.masterSaturator) {
+        this.masterSaturator.curve = makeWarmSaturationCurve(preset.saturationDrive);
+      }
+      if (this.masterCompressor) {
+        this.masterCompressor.threshold.setTargetAtTime(preset.compressorThresholdDb, now, 0.04);
+        this.masterCompressor.ratio.setTargetAtTime(preset.compressorRatio, now, 0.04);
+      }
+      if (this.reverbWetGain) {
+        this.reverbWetGain.gain.setTargetAtTime(
+          Math.min(0.45, arenaProfile.wetMix * preset.reverbWetScale),
+          now,
+          0.06
+        );
+      }
+    }
+  }
+
+  public getActiveArenaAcoustics(): ArenaAcousticProfile {
+    return getArenaAcousticProfile(this.activeArenaSkin);
+  }
+
+  /** Adapts the live stereo convolution reverb hall to match the active 3D Arena Universe */
+  public setArenaAcoustics(skinId: string, playShiftCue = false): void {
+    const changed = this.activeArenaSkin !== skinId;
+    this.activeArenaSkin = skinId;
+    const profile = getArenaAcousticProfile(skinId);
+    const preset = getAudioMasteringPreset(this.masteringPresetId);
+
+    if (this.ctx && this.reverbConvolver) {
+      try {
+        let irBuf = this.reverbIrCache.get(profile.skinId);
+        if (!irBuf) {
+          irBuf = buildArenaImpulseResponse(this.ctx, profile);
+          this.reverbIrCache.set(profile.skinId, irBuf);
+        }
+        this.reverbConvolver.buffer = irBuf;
+        const now = this.ctx.currentTime;
+        this.reverbLowCut?.frequency.setTargetAtTime(profile.lowCutHz, now, 0.05);
+        this.reverbHighCut?.frequency.setTargetAtTime(profile.highCutHz, now, 0.05);
+        this.reverbWetGain?.gain.setTargetAtTime(
+          Math.min(0.45, profile.wetMix * preset.reverbWetScale),
+          now,
+          0.08
+        );
+      } catch {
+        // ignore if context not ready
+      }
+    }
+
+    if (playShiftCue && changed) {
+      this.playHoloCurtain();
+    }
+  }
+
+  /**
+   * Cinema BGM Sidechain Impact Ducking:
+   * Dips background music instantaneously on Boss / God / Lethal / Millennium impacts,
+   * then swells smoothly back to 100% so every climax hits with theatrical punch!
+   */
+  public triggerImpactDucking(severity: ImpactDuckSeverity): void {
+    if (typeof window === 'undefined' || this.muted || !this.musicActive) return;
+    const env = computeImpactDuckingEnvelope(severity);
+    // Keep the deeper duck if a bigger impact is already holding
+    this.impactDuckScale = Math.min(this.impactDuckScale, env.duckScale);
+    this.syncLiveMusicVolumeImmediate();
+
+    if (this.impactDuckTimer !== null) {
+      window.clearTimeout(this.impactDuckTimer);
+      this.impactDuckTimer = null;
+    }
+    if (this.impactDuckReleaseInterval !== null) {
+      window.clearInterval(this.impactDuckReleaseInterval);
+      this.impactDuckReleaseInterval = null;
+    }
+
+    this.impactDuckTimer = window.setTimeout(() => {
+      this.impactDuckTimer = null;
+      const startScale = this.impactDuckScale;
+      const startAt = performance.now();
+      this.impactDuckReleaseInterval = window.setInterval(() => {
+        const t = Math.min(1, (performance.now() - startAt) / Math.max(120, env.releaseMs));
+        const eased = 1 - Math.pow(1 - t, 3);
+        this.impactDuckScale = startScale + (1 - startScale) * eased;
+        this.syncLiveMusicVolumeImmediate();
+        if (t >= 1 && this.impactDuckReleaseInterval !== null) {
+          window.clearInterval(this.impactDuckReleaseInterval);
+          this.impactDuckReleaseInterval = null;
+          this.impactDuckScale = 1.0;
+        }
+      }, 35);
+    }, env.holdMs);
+  }
+
+  private syncLiveMusicVolumeImmediate(): void {
+    if (!this.musicActive || !this.musicEnabled || this.muted) return;
+    const useOverride =
+      this.musicIntensity !== 'menu_egyptian' && this.epicCombatTrackOverride !== 'auto_epic';
+    const overrideKey = useOverride
+      ? (this.epicCombatTrackOverride as Exclude<EpicCombatTrackId, 'auto_epic'>)
+      : null;
+    const activeEl = overrideKey
+      ? this.epicTrackElements[overrideKey]
+      : this.musicElements[this.musicIntensity];
+    if (!activeEl || activeEl.paused) return;
+    const baseVol = overrideKey
+      ? EPIC_COMBAT_MUSIC_TRACKS[overrideKey].baseVolume
+      : (MUSIC_BASE_VOLUME_BY_MOOD[this.musicIntensity] ?? 0.4);
+    activeEl.volume = Math.max(
+      0,
+      Math.min(0.92, baseVol * this.musicVolumeScale * this.musicDuckScale * this.impactDuckScale)
+    );
+  }
+
   private connectWithPan(ctx: AudioContext, source: AudioNode, zoneIndex?: number): void {
     const dest = this.masterBus ?? ctx.destination;
     if (zoneIndex !== undefined && typeof ctx.createStereoPanner === 'function') {
+      const preset = getAudioMasteringPreset(this.masteringPresetId);
       const panner = ctx.createStereoPanner();
-      const pan = Math.max(-0.86, Math.min(0.86, (zoneIndex - 2) * 0.42));
+      const rawPan = (zoneIndex - 2) * 0.42 * preset.stereoWidthScale;
+      const pan = Math.max(-0.92, Math.min(0.92, rawPan));
       panner.pan.setValueAtTime(pan, ctx.currentTime);
       source.connect(panner);
       panner.connect(dest);
@@ -698,7 +1008,7 @@ class HoloSoundEngine {
       : (MUSIC_BASE_VOLUME_BY_MOOD[targetMood] ?? 0.4);
     const targetVol = Math.max(
       0,
-      Math.min(0.92, baseVol * this.musicVolumeScale * this.musicDuckScale)
+      Math.min(0.92, baseVol * this.musicVolumeScale * this.musicDuckScale * this.impactDuckScale)
     );
     const baseRate = overrideKey
       ? EPIC_COMBAT_MUSIC_TRACKS[overrideKey].playbackRate
@@ -1193,12 +1503,167 @@ class HoloSoundEngine {
     }
   }
 
-  /** Monumental Egyptian God / Cosmic Summon with thunder, electric discharge & deep mystic rumble */
+  /** Monumental Egyptian God / Cosmic Summon with thunder, electric discharge, deep mystic rumble & BGM ducking */
   public playDivineSummon(zoneIndex?: number): void {
+    this.triggerImpactDucking('god');
     this.playWebSfx('sfx_mystic_rumble', { volume: 0.72, rate: 0.78, zoneIndex, maxDuration: 1.9 });
     this.playWebSfx('sfx_lightning', { volume: 0.62, zoneIndex, maxDuration: 1.75, delayMs: 45 });
     this.playWebSfx('sfx_electric_surge', { volume: 0.58, rate: 0.9, zoneIndex, maxDuration: 1.5, delayMs: 95 });
     this.playWebSfx('sfx_cinematic_hit', { volume: 0.64, rate: 0.84, zoneIndex, maxDuration: 1.7, delayMs: 130 });
+  }
+
+  /**
+   * Bespoke AAAAA Extra Deck Summon Signature Choreography (FUSION / SYNCHRO / XYZ / LINK / RITUAL):
+   * Every summoning mechanic has its own unmistakable stereo acoustic identity + BGM impact ducking!
+   */
+  public playExtraDeckSummon(category: ExtraSummonCategory, zoneIndex?: number): void {
+    const plan = computeExtraSummonAudioPlan(category);
+    this.triggerImpactDucking(plan.duckSeverity);
+    const basePan =
+      zoneIndex !== undefined ? Math.max(-0.6, Math.min(0.6, ((zoneIndex - 2) / 2) * 0.6)) : 0;
+
+    for (const layer of plan.layers) {
+      const startPan = Math.max(-0.92, Math.min(0.92, basePan + layer.panOffset));
+      const endPan = Math.max(-0.92, Math.min(0.92, basePan));
+      this.playProcessedCombatSfx(layer.assetKey, {
+        volume: layer.volume,
+        startRate: layer.startRate,
+        endRate: layer.endRate,
+        filterType: layer.filterType,
+        startFreq: layer.startFreq,
+        endFreq: layer.endFreq,
+        q: layer.q,
+        startPan,
+        endPan,
+        duration: layer.durationSec,
+        delayMs: layer.delayMs,
+      });
+    }
+  }
+
+  /**
+   * Bespoke AAAAA Millennium Power Acoustic Ceremony:
+   * - 'destiny_draw' (Cœur des Cartes): Sacred Millennium Eye sub-anchor + 5-note golden ascending crystal arpeggio + card snap
+   * - 'solid_vision_overdrive' (Surcharge Solid-Vision): Dual KaibaCorp turbine spin-up + plasma railgun surge + stereo sonic boom
+   */
+  public playMillenniumPower(powerId: 'destiny_draw' | 'solid_vision_overdrive' = 'destiny_draw'): void {
+    this.triggerImpactDucking('god');
+
+    if (powerId === 'solid_vision_overdrive') {
+      // Twin turbine spin-up L/R converging to center
+      this.playProcessedCombatSfx('sfx_power_up', {
+        volume: 0.72,
+        startRate: 0.66,
+        endRate: 1.78,
+        filterType: 'bandpass',
+        startFreq: 320,
+        endFreq: 4800,
+        q: 2.2,
+        startPan: -0.75,
+        endPan: 0,
+        duration: 0.78,
+      });
+      this.playProcessedCombatSfx('sfx_laser', {
+        volume: 0.66,
+        startRate: 0.84,
+        endRate: 1.64,
+        filterType: 'bandpass',
+        startFreq: 750,
+        endFreq: 4200,
+        q: 1.8,
+        startPan: 0.75,
+        endPan: 0,
+        duration: 0.72,
+        delayMs: 55,
+      });
+      // Dual stereo sonic boom & plasma overload discharge
+      this.playProcessedCombatSfx('sfx_heavy_punch', {
+        volume: 0.88,
+        startRate: 0.5,
+        endRate: 0.34,
+        filterType: 'lowpass',
+        startFreq: 240,
+        endFreq: 72,
+        startPan: 0,
+        duration: 0.72,
+        delayMs: 280,
+      });
+      this.playProcessedCombatSfx('sfx_lightning_blast', {
+        volume: 0.76,
+        startRate: 1.06,
+        endRate: 0.82,
+        startPan: -0.35,
+        endPan: 0.35,
+        duration: 1.05,
+        delayMs: 300,
+      });
+      return;
+    }
+
+    // Cœur des Cartes (Destiny Draw): Deep golden Millennium Eye resonance + sacred 5-note stereo crystal arpeggio
+    this.playProcessedCombatSfx('sfx_mystic_rumble', {
+      volume: 0.76,
+      startRate: 0.62,
+      endRate: 0.94,
+      filterType: 'lowpass',
+      startFreq: 160,
+      endFreq: 780,
+      startPan: 0,
+      duration: 1.35,
+    });
+    const destinyNotes = [
+      { rate: 1.0, delay: 40, pan: -0.68 },
+      { rate: 1.189, delay: 130, pan: -0.34 },
+      { rate: 1.498, delay: 220, pan: 0 },
+      { rate: 1.782, delay: 310, pan: 0.34 },
+      { rate: 2.0, delay: 405, pan: 0.68 },
+    ];
+    for (const n of destinyNotes) {
+      this.playProcessedCombatSfx('sfx_crystal_chime', {
+        volume: 0.56,
+        startRate: n.rate,
+        endRate: n.rate * 1.03,
+        startPan: n.pan,
+        duration: 0.85,
+        delayMs: n.delay,
+      });
+    }
+    this.playProcessedCombatSfx('sfx_electric_surge', {
+      volume: 0.54,
+      startRate: 1.05,
+      endRate: 1.48,
+      filterType: 'highpass',
+      startFreq: 1100,
+      startPan: 0,
+      duration: 0.65,
+      delayMs: 260,
+    });
+  }
+
+  /** Golden 3-note jewel fanfare when unlocking or claiming a Pharaoh Achievement Trophy */
+  public playAchievementUnlock(): void {
+    this.playProcessedCombatSfx('sfx_heavy_punch', {
+      volume: 0.42,
+      startRate: 0.72,
+      endRate: 0.54,
+      filterType: 'lowpass',
+      startFreq: 170,
+      duration: 0.28,
+    });
+    const notes = [
+      { rate: 1.0, delay: 15, pan: -0.42 },
+      { rate: 1.26, delay: 95, pan: 0 },
+      { rate: 1.498, delay: 185, pan: 0.42 },
+    ];
+    for (const n of notes) {
+      this.playProcessedCombatSfx('sfx_crystal_chime', {
+        volume: 0.54,
+        startRate: n.rate,
+        startPan: n.pan,
+        duration: 0.85,
+        delayMs: n.delay,
+      });
+    }
   }
 
   /** Classic Anime Spell Activation (pure energy + crystalline resonance) */
@@ -1296,8 +1761,9 @@ class HoloSoundEngine {
     });
   }
 
-  /** Dramatic Slow-Motion Lethal Final Blow Audio Signature */
+  /** Dramatic Slow-Motion Lethal Final Blow Audio Signature with Deep BGM Ducking */
   public playLethalSlowMoImpact(): void {
+    this.triggerImpactDucking('lethal');
     this.playWebSfx('sfx_mystic_rumble', { volume: 0.72, rate: 0.68, maxDuration: 1.8 });
     this.playWebSfx('sfx_lightning', { volume: 0.66, rate: 0.82, maxDuration: 1.7, delayMs: 45 });
     this.playWebSfx('sfx_explosion', { volume: 0.7, rate: 0.74, maxDuration: 1.8, delayMs: 110 });
@@ -2108,13 +2574,71 @@ class HoloSoundEngine {
     }
   }
 
-  /** Clean non-trumpet match finish (energy sweep on victory, deep sub-rumble on defeat) */
+  /** Grand AAAAA Match Finish Ceremony (zero trumpets: stereo harmonic victory cascade vs holographic collapse defeat) */
   public playMatchResult(victory: boolean): void {
     this.setCriticalLowLpState(false);
+    this.triggerImpactDucking('god');
     if (victory) {
-      this.playWebSfx('sfx_magic_sweep', { volume: 0.62, rate: 1.04, maxDuration: 1.15 });
+      this.playProcessedCombatSfx('sfx_heavy_punch', {
+        volume: 0.72,
+        startRate: 0.56,
+        endRate: 0.4,
+        filterType: 'lowpass',
+        startFreq: 210,
+        duration: 0.55,
+      });
+      this.playProcessedCombatSfx('sfx_magic_sweep', {
+        volume: 0.64,
+        startRate: 0.94,
+        endRate: 1.38,
+        startPan: -0.45,
+        endPan: 0.45,
+        duration: 1.35,
+        delayMs: 30,
+      });
+      const victoryChord = [
+        { rate: 1.0, delay: 75, pan: -0.65 },
+        { rate: 1.26, delay: 170, pan: -0.22 },
+        { rate: 1.498, delay: 265, pan: 0.22 },
+        { rate: 1.995, delay: 370, pan: 0.65 },
+      ];
+      for (const n of victoryChord) {
+        this.playProcessedCombatSfx('sfx_crystal_chime', {
+          volume: 0.6,
+          startRate: n.rate,
+          startPan: n.pan,
+          duration: 1.25,
+          delayMs: n.delay,
+        });
+      }
     } else {
-      this.playWebSfx('sfx_mystic_rumble', { volume: 0.58, rate: 0.86, maxDuration: 1.1 });
+      // Dramatic Solid-Vision hologram power-down & dimensional drop
+      this.playProcessedCombatSfx('sfx_mystic_rumble', {
+        volume: 0.74,
+        startRate: 0.94,
+        endRate: 0.36,
+        filterType: 'lowpass',
+        startFreq: 950,
+        endFreq: 110,
+        duration: 1.45,
+      });
+      this.playProcessedCombatSfx('sfx_glass', {
+        volume: 0.54,
+        startRate: 0.92,
+        endRate: 0.62,
+        startPan: 0,
+        duration: 0.95,
+        delayMs: 85,
+      });
+      this.playProcessedCombatSfx('sfx_heavy_punch', {
+        volume: 0.68,
+        startRate: 0.52,
+        endRate: 0.32,
+        filterType: 'lowpass',
+        startFreq: 170,
+        duration: 0.68,
+        delayMs: 140,
+      });
     }
   }
 
@@ -2665,6 +3189,16 @@ class HoloSoundEngine {
    */
   public playCombatChoreography(plan: CombatAudioPlan): void {
     this.lastCombatChoreographyTime = performance.now();
+    // Automatic cinema BGM sidechain ducking proportional to combat severity
+    this.triggerImpactDucking(
+      plan.isLethalSlowMo
+        ? 'lethal'
+        : plan.elementStyle === 'divine_cataclysm'
+          ? 'god'
+          : plan.isBossClash || plan.isCriticalHit
+            ? 'boss'
+            : 'normal'
+    );
     const {
       attackerPan,
       impactPan,

@@ -10,6 +10,7 @@ import {
   DuelState,
   FieldMonsterSlot,
   HoloEvent,
+  MillenniumPowerId,
   MonsterAttribute,
   ReplayEvent,
   SpecialDuelRule,
@@ -303,7 +304,14 @@ function createInitialStats(): DuelMatchStats {
     totalDamageDealt: 0,
     tributesUsed: 0,
     resonanceTriggered: false,
+    millenniumPowersUsed: 0,
+    godsSummoned: 0,
   };
+}
+
+function addMillenniumCharge(player: DuelPlayerState, delta: number): void {
+  const cur = typeof player.millenniumGauge === 'number' ? player.millenniumGauge : 0;
+  player.millenniumGauge = Math.max(0, Math.min(100, Math.round(cur + delta)));
 }
 
 function buildPlayerState(
@@ -342,6 +350,9 @@ function buildPlayerState(
     banished: [],
     normalSummonUsed: false,
     swordsTurnsRemaining: 0,
+    millenniumGauge: 25,
+    millenniumUsedThisTurn: false,
+    overdriveTurnsRemaining: 0,
   };
 }
 
@@ -355,6 +366,7 @@ export interface CreateDuelOptions {
   opponentExtraDeck: string[];
   mode?: DuelState['mode'];
   storyNodeId?: string;
+  gauntletFloor?: number;
   specialRule?: SpecialDuelRule;
   arenaSkin?: ArenaSkinId;
   rng?: () => number;
@@ -447,6 +459,7 @@ export function createInitialDuelState(options: CreateDuelOptions): DuelState {
     pendingChain: null,
     mode: options.mode ?? 'QUICK',
     storyNodeId: options.storyNodeId,
+    gauntletFloor: options.gauntletFloor,
     specialRule,
     magneticAttribute: specialRule === 'MAGNETIC_FIELD' ? 'LUMIÈRE' : undefined,
     arenaSkin: options.arenaSkin ?? 'millennium_gold',
@@ -746,6 +759,7 @@ function executeTrapEffect(
   if (defenderOwner === 'player') {
     state.stats.trapsTriggered += 1;
   }
+  addMillenniumCharge(defender, 18);
 
   if (trigger === 'ON_SUMMON' && trapCard.effectType === 'TRAP_TRAP_HOLE') {
     const summoned = actor.monsters[actorSlotIdx];
@@ -1038,7 +1052,13 @@ export function summonMonster(
     equippedCardIds: [],
   };
 
-  if (who === 'player') next.stats.summonsCount += 1;
+  if (who === 'player') {
+    next.stats.summonsCount += 1;
+    if (card.isEgyptianGod) {
+      next.stats.godsSummoned = (next.stats.godsSummoned ?? 0) + 1;
+    }
+  }
+  addMillenniumCharge(p, card.isEgyptianGod ? 35 : check.requiredTributes > 0 ? 22 : 14);
 
   const isGod = Boolean(card.isEgyptianGod);
   const label = isFaceDown
@@ -1413,6 +1433,7 @@ export function specialSummonFromExtraDeck(
     next.stats.summonsCount += 1;
     next.stats.extraDeckSummons += 1;
   }
+  addMillenniumCharge(p, 24);
 
   const label = `INVOCATION ${chosen.method} : ${def.name} (${def.atk} ATK) !`;
   next.lastHoloEvent = makeHoloEvent({
@@ -1514,6 +1535,7 @@ export function playSpellOrTrap(
   }
 
   if (who === 'player') next.stats.spellsPlayed += 1;
+  addMillenniumCharge(p, 12);
 
   // Field Spell
   if (card.spellSubType === 'TERRAIN') {
@@ -2079,10 +2101,17 @@ export function endTurn(state: DuelState): DuelState {
     return next;
   }
 
-  // Decrement Swords counter at end of afflicted player's turn
+  // Decrement Swords & Overdrive counters at end of active player's turn
   if (next.players[next.activePlayer].swordsTurnsRemaining > 0) {
     next.players[next.activePlayer].swordsTurnsRemaining -= 1;
   }
+  if ((next.players[next.activePlayer].overdriveTurnsRemaining ?? 0) > 0) {
+    next.players[next.activePlayer].overdriveTurnsRemaining = Math.max(
+      0,
+      (next.players[next.activePlayer].overdriveTurnsRemaining ?? 0) - 1
+    );
+  }
+  next.players[next.activePlayer].millenniumUsedThisTurn = false;
 
   const nextPlayer: 'player' | 'opponent' =
     next.activePlayer === 'player' ? 'opponent' : 'player';
@@ -2099,6 +2128,8 @@ export function endTurn(state: DuelState): DuelState {
 
   const p = next.players[nextPlayer];
   p.normalSummonUsed = false;
+  p.millenniumUsedThisTurn = false;
+  addMillenniumCharge(p, 8);
   for (const m of p.monsters) {
     if (m) {
       const def = getCard(m.cardId);
@@ -2146,6 +2177,8 @@ function resolveBattleDamage(
 
   if (targetSlotIdx === 'DIRECT') {
     defenderPlayer.lp -= attackerStats.atk;
+    addMillenniumCharge(defenderPlayer, Math.min(48, Math.max(12, Math.round(attackerStats.atk / 75))));
+    addMillenniumCharge(attackerPlayer, 10);
     if (who === 'player') {
       next.stats.totalDamageDealt += attackerStats.atk;
       next.stats.maxSingleHit = Math.max(next.stats.maxSingleHit, attackerStats.atk);
@@ -2187,6 +2220,10 @@ function resolveBattleDamage(
     if (attackerStats.atk > targetStats.atk) {
       const diff = attackerStats.atk - targetStats.atk;
       defenderPlayer.lp -= diff;
+      if (diff > 0) {
+        addMillenniumCharge(defenderPlayer, Math.min(42, Math.max(10, Math.round(diff / 80))));
+      }
+      addMillenniumCharge(attackerPlayer, 10);
       if (who === 'player') {
         next.stats.totalDamageDealt += diff;
         next.stats.maxSingleHit = Math.max(next.stats.maxSingleHit, diff);
@@ -2244,6 +2281,9 @@ function resolveBattleDamage(
     } else {
       const diff = targetStats.atk - attackerStats.atk;
       attackerPlayer.lp -= diff;
+      if (diff > 0) {
+        addMillenniumCharge(attackerPlayer, Math.min(40, Math.max(10, Math.round(diff / 80))));
+      }
       attackerPlayer.graveyard.push({ instanceId: attacker.instanceId, cardId: attacker.cardId });
       attackerPlayer.monsters[attackerSlotIdx] = null;
 
@@ -2272,9 +2312,17 @@ function resolveBattleDamage(
       defenderPlayer.graveyard.push({ instanceId: target.instanceId, cardId: target.cardId });
       defenderPlayer.monsters[targetSlotIdx] = null;
       let pierceDmg = 0;
-      if (attackerCard.effectType === 'PIERCING' || attackerCard.effectType === 'GOD_RA') {
+      const hasOverdrivePierce = (attackerPlayer.overdriveTurnsRemaining ?? 0) > 0;
+      if (
+        attackerCard.effectType === 'PIERCING' ||
+        attackerCard.effectType === 'GOD_RA' ||
+        hasOverdrivePierce
+      ) {
         pierceDmg = attackerStats.atk - targetStats.def;
         defenderPlayer.lp -= pierceDmg;
+        if (pierceDmg > 0) {
+          addMillenniumCharge(defenderPlayer, Math.min(35, Math.max(8, Math.round(pierceDmg / 80))));
+        }
         if (who === 'player') {
           next.stats.totalDamageDealt += pierceDmg;
           next.stats.maxSingleHit = Math.max(next.stats.maxSingleHit, pierceDmg);
@@ -3123,5 +3171,331 @@ export function getPhaseObjectiveGuide(state: DuelState): PhaseObjectiveGuide {
     tone: 'cyan',
   };
 }
+
+// =========================================================================
+// POUVOIR DU MILLÉNAIRE / CŒUR DES CARTES (Signature Comeback & Skill System)
+// =========================================================================
+
+export function canActivateMillenniumPower(
+  state: DuelState,
+  who: 'player' | 'opponent',
+  powerId?: MillenniumPowerId
+): { allowed: boolean; reason?: string } {
+  if (state.winner) return { allowed: false, reason: 'Duel terminé.' };
+  if (state.pendingChain) return { allowed: false, reason: 'Résolvez la Chaîne en cours.' };
+  if (state.activePlayer !== who) return { allowed: false, reason: 'Uniquement durant votre tour.' };
+  if (state.phase !== 'MP1' && state.phase !== 'MP2') {
+    return { allowed: false, reason: 'Activable en Main Phase 1 ou 2.' };
+  }
+  const p = state.players[who];
+  if ((p.millenniumGauge ?? 0) < 100) {
+    return {
+      allowed: false,
+      reason: `Jauge du Millénaire insuffisante (${Math.round(p.millenniumGauge ?? 0)}%/100%).`,
+    };
+  }
+  if (p.millenniumUsedThisTurn) {
+    return { allowed: false, reason: 'Pouvoir du Millénaire déjà déclenché ce tour.' };
+  }
+  if (powerId === 'DESTINY_DRAW' && p.deck.length === 0) {
+    return { allowed: false, reason: 'Votre Deck est vide.' };
+  }
+  if (
+    powerId === 'SOLID_VISION_OVERDRIVE' &&
+    !p.monsters.some((m) => m !== null && !m.faceDown)
+  ) {
+    return { allowed: false, reason: 'Requiert au moins 1 monstre face recto sur votre terrain.' };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Picks the highest-impact tactical card in a duelist's Deck for Destiny Draw ("Cœur des Cartes").
+ */
+export function pickBestDestinyCardId(state: DuelState, who: 'player' | 'opponent'): string | null {
+  const p = state.players[who];
+  const opp = state.players[who === 'player' ? 'opponent' : 'player'];
+  if (p.deck.length === 0) return null;
+
+  const oppHasMonsters = opp.monsters.some((m) => m !== null);
+  const handExodiaCount = p.hand.filter((c) =>
+    (EXODIA_PIECE_IDS as readonly string[]).includes(c.cardId)
+  ).length;
+
+  let bestId = p.deck[0].cardId;
+  let bestScore = -1;
+
+  for (const inst of p.deck) {
+    const c = getCard(inst.cardId);
+    let score = 100;
+    if (handExodiaCount >= 3 && (EXODIA_PIECE_IDS as readonly string[]).includes(c.id)) {
+      score += 10000;
+    }
+    if (c.effectType === 'DESTROY_OPP_MONSTERS' && oppHasMonsters) score += 4200;
+    if (c.effectType === 'DRAW_TWO' || c.effectType === 'DRAW_CARDS') score += 3400;
+    if (c.effectType === 'REVIVE_MONSTER' && (p.graveyard.length > 0 || opp.graveyard.length > 0)) {
+      score += 3600;
+    }
+    if (c.effectType === 'BURN_DAMAGE' && opp.lp <= (c.effectValue ?? 800)) score += 9000;
+    if (c.category === 'MONSTER') {
+      const req = getRequiredTributes(c);
+      const boardCount = p.monsters.filter(Boolean).length;
+      if (req <= boardCount) {
+        score += (c.atk ?? 0) + (c.isEgyptianGod ? 2400 : 0);
+      } else {
+        score += Math.floor((c.atk ?? 0) * 0.35);
+      }
+    }
+    if (c.rarity === 'FAN' || c.rarity === 'SHR' || c.rarity === 'UR') score += 450;
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = inst.cardId;
+    }
+  }
+  return bestId;
+}
+
+export function activateMillenniumPower(
+  state: DuelState,
+  who: 'player' | 'opponent',
+  powerId: MillenniumPowerId,
+  preferredCardId?: string
+): DuelState {
+  const check = canActivateMillenniumPower(state, who, powerId);
+  if (!check.allowed) return state;
+
+  const next = cloneState(state);
+  const p = next.players[who];
+  p.millenniumGauge = 0;
+  p.millenniumUsedThisTurn = true;
+  if (who === 'player') {
+    next.stats.millenniumPowersUsed = (next.stats.millenniumPowersUsed ?? 0) + 1;
+  }
+
+  if (powerId === 'DESTINY_DRAW') {
+    const targetCardId = preferredCardId ?? pickBestDestinyCardId(next, who);
+    let deckIdx = targetCardId ? p.deck.findIndex((c) => c.cardId === targetCardId) : 0;
+    if (deckIdx === -1) deckIdx = 0;
+    const [drawn] = p.deck.splice(deckIdx, 1);
+    p.hand.push(drawn);
+    p.lp += 500;
+    const drawnCard = getCard(drawn.cardId);
+
+    next.lastHoloEvent = makeHoloEvent({
+      type: 'MILLENNIUM_POWER',
+      owner: who,
+      cardId: drawn.cardId,
+      amount: 500,
+      label: `CŒUR DES CARTES ! ${p.name} pioche ${drawnCard.name} par Destinée (+500 LP) !`,
+      isAceCutIn: true,
+    });
+    next.logs = addLog(
+      next,
+      `POUVOIR DU MILLÉNAIRE — CŒUR DES CARTES : ${p.name} invoque sa destinée, pioche ${drawnCard.name} et récupère +500 LP !`,
+      'gold'
+    );
+    pushReplay(next, who, 'MILLENNIUM', `Cœur des Cartes → ${drawnCard.name} (+500 LP)`);
+    return checkWinner(next);
+  }
+
+  // SOLID_VISION_OVERDRIVE
+  p.overdriveTurnsRemaining = 1;
+  let boosted = 0;
+  for (const m of p.monsters) {
+    if (m && !m.faceDown) {
+      m.atkBonus += 600;
+      m.defBonus += 600;
+      boosted += 1;
+    }
+  }
+
+  next.lastHoloEvent = makeHoloEvent({
+    type: 'MILLENNIUM_POWER',
+    owner: who,
+    amount: 600,
+    label: `SURCHARGE SOLID-VISION ! +600 ATK/DEF & Perforation sur ${boosted} monstre(s) !`,
+    isAceCutIn: true,
+  });
+  next.logs = addLog(
+    next,
+    `POUVOIR DU MILLÉNAIRE — SURCHARGE SOLID-VISION : ${boosted} hologramme(s) gagnent +600 ATK/DEF et dégâts Perçants ce tour !`,
+    'gold'
+  );
+  pushReplay(next, who, 'MILLENNIUM', `Surcharge Solid-Vision (+600 ATK/DEF × ${boosted})`);
+  return checkWinner(next);
+}
+
+// =========================================================================
+// TACTICAL LETHAL & THREAT ANALYZER (HUD Coach + Master AI)
+// =========================================================================
+
+export interface DuelTacticalAnalysis {
+  canWinThisTurn: boolean;
+  maxPotentialDamage: number;
+  readyAttackersCount: number;
+  opponentBlockersCount: number;
+  threatLevel: 'DOMINANT' | 'EVEN' | 'DANGER' | 'LETHAL';
+  summary: string;
+}
+
+export function analyzeDuelTactics(
+  state: DuelState,
+  who: 'player' | 'opponent'
+): DuelTacticalAnalysis {
+  const me = state.players[who];
+  const oppOwner: 'player' | 'opponent' = who === 'player' ? 'opponent' : 'player';
+  const opp = state.players[oppOwner];
+
+  const canAttackNow =
+    !state.winner &&
+    (state.turn > 1 || Boolean(state.puzzleId)) &&
+    me.swordsTurnsRemaining === 0;
+
+  const readyAttackers = me.monsters
+    .filter((m): m is FieldMonsterSlot => m !== null && !m.faceDown && m.position === 'ATK' && m.attacksRemaining > 0)
+    .map((m) => ({
+      slot: m,
+      atk: getEffectiveStats(m, state, who).atk,
+      attacks: m.attacksRemaining,
+      piercing:
+        getCard(m.cardId).effectType === 'PIERCING' ||
+        getCard(m.cardId).effectType === 'GOD_RA' ||
+        (me.overdriveTurnsRemaining ?? 0) > 0,
+    }))
+    .sort((a, b) => a.atk - b.atk);
+
+  const oppBlockers = opp.monsters
+    .filter((m): m is FieldMonsterSlot => m !== null)
+    .map((m) => ({
+      slot: m,
+      stats: getEffectiveStats(m, state, oppOwner),
+      isDef: m.position === 'DEF' || m.faceDown,
+    }));
+
+  // Expand multi-attackers into individual attack swings
+  const swings: { atk: number; piercing: boolean }[] = [];
+  for (const a of readyAttackers) {
+    for (let i = 0; i < a.attacks; i++) {
+      swings.push({ atk: a.atk, piercing: a.piercing });
+    }
+  }
+  swings.sort((a, b) => a.atk - b.atk);
+
+  // Greedy optimal simulation: clear each blocker with the smallest swing that beats it, then swing directly with remaining!
+  let maxPotentialDamage = 0;
+  if (canAttackNow) {
+    const remainingBlockers = [...oppBlockers].sort((a, b) => {
+      const aVal = a.isDef ? a.stats.def : a.stats.atk;
+      const bVal = b.isDef ? b.stats.def : b.stats.atk;
+      return aVal - bVal;
+    });
+    const usedSwing = new Array<boolean>(swings.length).fill(false);
+
+    for (const blk of remainingBlockers) {
+      const threshold = blk.isDef ? blk.stats.def : blk.stats.atk;
+      const idx = swings.findIndex((s, i) => !usedSwing[i] && s.atk > threshold);
+      if (idx !== -1) {
+        usedSwing[idx] = true;
+        if (!blk.isDef) {
+          maxPotentialDamage += swings[idx].atk - blk.stats.atk;
+        } else if (swings[idx].piercing) {
+          maxPotentialDamage += swings[idx].atk - blk.stats.def;
+        }
+      }
+    }
+
+    const blockersCleared =
+      remainingBlockers.length === 0 ||
+      usedSwing.filter(Boolean).length >= remainingBlockers.length;
+
+    if (blockersCleared) {
+      for (let i = 0; i < swings.length; i++) {
+        if (!usedSwing[i]) {
+          maxPotentialDamage += swings[i].atk;
+        }
+      }
+    }
+  }
+
+  // Add immediate burn spells in hand if active player in MP1/MP2
+  if (state.activePlayer === who && (state.phase === 'MP1' || state.phase === 'MP2')) {
+    for (const h of me.hand) {
+      const card = getCard(h.cardId);
+      if (card.category === 'SPELL' && card.effectType === 'BURN_DAMAGE') {
+        maxPotentialDamage += card.effectValue ?? 800;
+      }
+    }
+  }
+
+  const canWinThisTurn = maxPotentialDamage >= opp.lp && opp.lp > 0;
+  const oppTotalAtk = opp.monsters.reduce((sum, m) => {
+    if (!m || m.faceDown || m.position !== 'ATK') return sum;
+    return sum + getEffectiveStats(m, state, oppOwner).atk;
+  }, 0);
+
+  let threatLevel: DuelTacticalAnalysis['threatLevel'] = 'EVEN';
+  if (canWinThisTurn) threatLevel = 'LETHAL';
+  else if (oppTotalAtk >= me.lp || me.lp <= 2000) threatLevel = 'DANGER';
+  else if (maxPotentialDamage > oppTotalAtk + 1200 || me.lp > opp.lp + 2000) threatLevel = 'DOMINANT';
+
+  const summary = canWinThisTurn
+    ? `LÉTAL POSSIBLE (${maxPotentialDamage} DMG ≥ ${opp.lp} LP) !`
+    : threatLevel === 'DANGER'
+      ? `ALERTE LP (${me.lp} LP) — Protégez votre terrain ou chargez le Pouvoir du Millénaire`
+      : maxPotentialDamage > 0
+        ? `Potentiel d'attaque ce tour : ${maxPotentialDamage} DMG`
+        : 'Préparez vos invocations et vos défenses';
+
+  return {
+    canWinThisTurn,
+    maxPotentialDamage,
+    readyAttackersCount: readyAttackers.length,
+    opponentBlockersCount: oppBlockers.length,
+    threatLevel,
+    summary,
+  };
+}
+
+// =========================================================================
+// MULTIPLAYER GUEST PROJECTION (Preserves & flips pendingChain properly)
+// =========================================================================
+
+export function projectDuelStateForGuest(state: DuelState): DuelState {
+  const flipOwner = (owner: 'player' | 'opponent'): 'player' | 'opponent' =>
+    owner === 'player' ? 'opponent' : 'player';
+
+  return {
+    ...state,
+    activePlayer: flipOwner(state.activePlayer),
+    winner: state.winner ? flipOwner(state.winner) : null,
+    players: {
+      player: { ...state.players.opponent, id: 'player' },
+      opponent: { ...state.players.player, id: 'opponent' },
+    },
+    lastHoloEvent: state.lastHoloEvent
+      ? {
+          ...state.lastHoloEvent,
+          owner: flipOwner(state.lastHoloEvent.owner),
+        }
+      : null,
+    pendingChain: state.pendingChain
+      ? {
+          ...state.pendingChain,
+          respondingPlayer: flipOwner(state.pendingChain.respondingPlayer),
+          attackerOwner: state.pendingChain.attackerOwner
+            ? flipOwner(state.pendingChain.attackerOwner)
+            : undefined,
+          summonerOwner: state.pendingChain.summonerOwner
+            ? flipOwner(state.pendingChain.summonerOwner)
+            : undefined,
+          chainLinks: state.pendingChain.chainLinks.map((cl) => ({
+            ...cl,
+            owner: flipOwner(cl.owner),
+          })),
+        }
+      : null,
+  };
+}
+
 
 

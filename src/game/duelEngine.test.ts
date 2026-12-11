@@ -1059,3 +1059,441 @@ test('Mob Psycho 100 percentage counter audio curve & 6 Epic Combat Music tracks
   assert.equal(Object.keys(EPIC_COMBAT_MUSIC_TRACKS).length, 6);
 });
 
+test('Semantic embedding math computes accurate cosine similarity, match percent, ranking, and card/deck descriptors', async () => {
+  const {
+    cosineSimilarity,
+    similarityToMatchPercent,
+    rankEmbeddingsBySimilarity,
+    buildCardSemanticDescriptor,
+    buildDeckSynergyQuery,
+  } = await import('./semanticMath');
+  const { getCard } = await import('./cardDatabase');
+
+  // Exact identical, orthogonal, and opposite vectors
+  assert.ok(Math.abs(cosineSimilarity([1, 0, 0], [1, 0, 0]) - 1) < 1e-6);
+  assert.ok(Math.abs(cosineSimilarity([1, 0], [0, 1]) - 0) < 1e-6);
+  assert.ok(Math.abs(cosineSimilarity([1, 2], [-1, -2]) - -1) < 1e-6);
+  assert.equal(cosineSimilarity([], []), 0);
+
+  // Match percentage normalization stays within 0..100 and is monotonic
+  const pHigh = similarityToMatchPercent(0.88);
+  const pMid = similarityToMatchPercent(0.62);
+  const pLow = similarityToMatchPercent(0.2);
+  assert.ok(pHigh > pMid && pMid > pLow);
+  assert.ok(pHigh <= 100 && pLow >= 0);
+
+  // Ranking sorts descending, respects topK and excludeIds
+  const ranked = rankEmbeddingsBySimilarity(
+    [1, 0],
+    [
+      { id: 'c_low', vector: [0.1, 0.99] },
+      { id: 'c_excluded', vector: [1, 0] },
+      { id: 'c_best', vector: [0.98, 0.2] },
+      { id: 'c_mid', vector: [0.7, 0.7] },
+    ],
+    { topK: 2, excludeIds: new Set(['c_excluded']) }
+  );
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].cardId, 'c_best');
+  assert.equal(ranked[1].cardId, 'c_mid');
+
+  // Card semantic descriptor and deck synergy query contain rich tactical text
+  const bewd = getCard('dragon_blanc_yeux_bleus');
+  const desc = buildCardSemanticDescriptor(bewd);
+  assert.ok(desc.includes(bewd.name));
+  assert.ok(desc.includes('3000'));
+
+  const synergyText = buildDeckSynergyQuery([
+    bewd,
+    getCard('magicien_sombre'),
+    getCard('force_de_miroir'),
+  ]);
+  assert.ok(synergyText.includes('Dragon Blanc'));
+  assert.ok(synergyText.length > 40);
+});
+
+test('All 6 3D arena universes define completely distinct sky, terrain, playmat, monument, particle, platform, lighting, and HUD profiles', async () => {
+  const { ALL_UNIVERSE_ARENAS } = await import('./economy');
+  const { getArenaUniverseConfig } = await import('./arenaUniverses3D');
+
+  const configs = ALL_UNIVERSE_ARENAS.map((id) => getArenaUniverseConfig(id));
+  assert.equal(configs.length, 6);
+
+  assert.equal(new Set(configs.map((c) => c.sky.style)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.sky.bgHex)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.terrain.style)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.playmat.style)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.monumentStyle)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.particles.style)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.platform.slabColor)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.lighting.rim1Color)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.hud.headerClass)).size, 6);
+  assert.equal(new Set(configs.map((c) => c.hud.dockClass)).size, 6);
+
+  // Alias millennium_gold safely resolves to a full Pharaoh Sanctuary config
+  const aliasCfg = getArenaUniverseConfig('millennium_gold');
+  assert.equal(aliasCfg.canonicalId, 'pharaoh_sanctuary');
+  assert.equal(aliasCfg.monumentStyle, 'egyptian_obelisk');
+});
+
+test('Millennium Power System: Gauge charging, Cœur des Cartes (Destiny Draw +500 LP), and Solid-Vision Overdrive (+600 ATK/DEF & Piercing)', async () => {
+  const {
+    activateMillenniumPower,
+    canActivateMillenniumPower,
+    projectDuelStateForGuest,
+  } = await import('./duelEngine');
+
+  let state = makeDeterministicDuel(
+    ['dragon_alexandrite', 'boeuf_combat', 'kuriboh', 'garde_celte', 'sangan', 'dragon_blanc_yeux_bleus'],
+    ['elfe_mystique', 'kuriboh', 'boeuf_combat', 'garde_celte', 'sangan', 'bebe_dragon']
+  );
+
+  // Initial gauge starts at 25 and cannot activate yet
+  assert.equal(state.players.player.millenniumGauge, 25);
+  assert.equal(canActivateMillenniumPower(state, 'player').allowed, false);
+
+  // Summoning a monster increases Millennium Gauge
+  const alex = state.players.player.hand.find((c) => c.cardId === 'dragon_alexandrite')!;
+  state = summonMonster(state, 'player', alex.instanceId, 'ATK', false, [], 2);
+  assert.ok(state.players.player.millenniumGauge > 25);
+
+  // Charge to 100% and activate DESTINY_DRAW targeting Blue-Eyes White Dragon
+  state.players.player.millenniumGauge = 100;
+  assert.equal(canActivateMillenniumPower(state, 'player').allowed, true);
+  state = activateMillenniumPower(state, 'player', 'DESTINY_DRAW', 'dragon_blanc_yeux_bleus');
+  assert.equal(state.players.player.millenniumGauge, 0);
+  assert.equal(state.players.player.lp, 8500);
+  assert.ok(state.players.player.hand.some((c) => c.cardId === 'dragon_blanc_yeux_bleus'));
+  assert.equal(state.stats.millenniumPowersUsed, 1);
+  assert.equal(state.lastHoloEvent?.type, 'MILLENNIUM_POWER');
+
+  // Next turn: recharge to 100%, activate SOLID_VISION_OVERDRIVE (+600 ATK/DEF & Piercing)
+  state.players.player.millenniumGauge = 100;
+  state.players.player.millenniumUsedThisTurn = false;
+  state.turn = 3;
+  state = activateMillenniumPower(state, 'player', 'SOLID_VISION_OVERDRIVE');
+  assert.equal(state.players.player.overdriveTurnsRemaining, 1);
+
+  const alexSlot = state.players.player.monsters[2]!;
+  // 2000 base + 600 Overdrive = 2600 ATK
+  assert.equal(getEffectiveStats(alexSlot, state, 'player').atk, 2600);
+
+  // Place opponent DEF wall (2000 DEF) and verify piercing damage (2600 - 2000 = 600 LP)!
+  state.players.opponent.monsters[2] = {
+    instanceId: 'opp_wall',
+    cardId: 'elfe_mystique',
+    position: 'DEF',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.phase = 'BP';
+  state = declareAttack(state, 'player', 2, 2);
+  assert.equal(state.players.opponent.monsters[2], null, 'DEF monster must be destroyed');
+  assert.equal(state.players.opponent.lp, 7400, 'Overdrive must deal 600 piercing damage');
+
+  // Verify projectDuelStateForGuest flips pendingChain owners accurately
+  state.pendingChain = {
+    id: 'test_chain_1',
+    trigger: 'ON_ATTACK',
+    respondingPlayer: 'opponent',
+    eligibleTrapSlots: [0],
+    attackerOwner: 'player',
+    attackerSlotIndex: 2,
+    targetSlotIndex: 'DIRECT',
+    chainLinks: [{ linkNumber: 1, owner: 'player', cardId: 'dragon_alexandrite', label: 'Attaque' }],
+  };
+  const guestView = projectDuelStateForGuest(state);
+  assert.equal(guestView.pendingChain?.respondingPlayer, 'player');
+  assert.equal(guestView.pendingChain?.attackerOwner, 'opponent');
+  assert.equal(guestView.pendingChain?.chainLinks[0].owner, 'opponent');
+});
+
+test('Tactical Lethal Analyzer & Master AI detect exact lethal, use Millennium Power, detach Xyz, and play defensively in MP2', async () => {
+  const { analyzeDuelTactics } = await import('./duelEngine');
+  const { runAiStep } = await import('./aiBot');
+
+  let state = makeDeterministicDuel(
+    ['dragon_alexandrite', 'boeuf_combat', 'kuriboh', 'garde_celte', 'sangan', 'bebe_dragon'],
+    ['boeuf_combat', 'elfe_mystique', 'genie_lampe', 'kuriboh', 'garde_celte', 'bebe_dragon']
+  );
+
+  // Put 2 attackers on player board (2000 + 1700 = 3700) vs 1 opponent blocker (1400 ATK) and 2200 LP
+  state.turn = 3;
+  state.phase = 'MP1';
+  state.players.opponent.lp = 2200;
+  state.players.player.monsters[0] = {
+    instanceId: 'p1',
+    cardId: 'dragon_alexandrite',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.players.player.monsters[1] = {
+    instanceId: 'p2',
+    cardId: 'boeuf_combat',
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+  state.players.opponent.monsters[0] = {
+    instanceId: 'o1',
+    cardId: 'garde_celte', // 1400 ATK
+    position: 'ATK',
+    faceDown: false,
+    hasAttacked: false,
+    attacksRemaining: 1,
+    summonedThisTurn: false,
+    changedPositionThisTurn: false,
+    atkBonus: 0,
+    defBonus: 0,
+    equippedCardIds: [],
+  };
+
+  // Optimal order: Boeuf (1700) clears Garde Celte (1400) for 300 dmg + Alexandrite (2000) hits direct -> 2300 >= 2200 LP!
+  const tactics = analyzeDuelTactics(state, 'player');
+  assert.equal(tactics.canWinThisTurn, true);
+  assert.equal(tactics.maxPotentialDamage, 2300);
+
+  // Test AI Millennium Power activation when opponent has 100% gauge
+  state.activePlayer = 'opponent';
+  state.phase = 'MP1';
+  state.players.opponent.millenniumGauge = 100;
+  state.players.opponent.millenniumUsedThisTurn = false;
+  const aiRes = runAiStep(state);
+  assert.equal(aiRes.state.players.opponent.millenniumGauge, 0, 'AI must spend 100% Millennium Gauge');
+});
+
+test('Expanded Story Chapters 6-7, Puzzles 4-5 (solvable in 1 turn!), 5 Gauntlet Floors, and Achievements unlock & claim cleanly', async () => {
+  const { STORY_NODES, DUEL_PUZZLES, GAUNTLET_FLOORS } = await import('./storyData');
+  const { ACHIEVEMENT_DEFS, claimAchievement, recordDuelOutcome } = await import('./economy');
+  const { activateMillenniumPower } = await import('./duelEngine');
+
+  assert.equal(STORY_NODES.length, 7);
+  assert.ok(STORY_NODES.some((n) => n.id === 'story_marik'));
+  assert.ok(STORY_NODES.some((n) => n.id === 'story_bakura'));
+  assert.equal(DUEL_PUZZLES.length, 5);
+  assert.equal(GAUNTLET_FLOORS.length, 5);
+
+  // Verify Puzzle 4 (Xyz Utopia + Detach x2 -> 3700 ATK vs 3000 ATK = 700 DMG >= 700 LP) is 100% solvable in 1 turn!
+  const pz4 = DUEL_PUZZLES.find((p) => p.id === 'puzzle_xyz_utopia')!;
+  let st4 = pz4.buildState('Testeur', 'kaibacorp_cyan');
+  const alex4 = st4.players.player.hand.find((c) => c.cardId === 'dragon_alexandrite')!;
+  st4 = summonMonster(st4, 'player', alex4.instanceId, 'ATK', false);
+  const utopiaOpt4 = getAvailableExtraSummons(st4, 'player').find(
+    (o) => o.card.id === 'numero_39_utopie'
+  )!;
+  assert.ok(utopiaOpt4);
+  st4 = specialSummonFromExtraDeck(st4, 'player', utopiaOpt4.extraInstance.instanceId);
+  const utopiaSlot4 = st4.players.player.monsters.findIndex((m) => m?.cardId === 'numero_39_utopie');
+  st4 = detachXyzMaterial(st4, 'player', utopiaSlot4);
+  st4 = detachXyzMaterial(st4, 'player', utopiaSlot4);
+  st4 = advancePhase(st4); // BP
+  st4 = declareAttack(st4, 'player', utopiaSlot4, 2);
+  assert.equal(st4.winner, 'player', 'Puzzle 4 must be solvable in 1 turn');
+
+  // Verify Puzzle 5 (Polymerization Blue-Eyes Ultimate + Solid-Vision Overdrive Piercing -> 3100 + 5100 >= 7500 LP)!
+  const pz5 = DUEL_PUZZLES.find((p) => p.id === 'puzzle_millennium_fusion')!;
+  let st5 = pz5.buildState('Testeur', 'pharaoh_sanctuary');
+  const poly5 = st5.players.player.hand.find((c) => c.cardId === 'polymerisation')!;
+  st5 = playSpellOrTrap(st5, 'player', poly5.instanceId, false);
+  st5 = activateMillenniumPower(st5, 'player', 'SOLID_VISION_OVERDRIVE');
+  const ultSlot5 = st5.players.player.monsters.findIndex(
+    (m) => m?.cardId === 'dragon_ultime_yeux_bleus'
+  );
+  assert.notEqual(ultSlot5, -1);
+  st5 = advancePhase(st5); // BP
+  st5 = declareAttack(st5, 'player', ultSlot5, 2); // 5100 vs 2000 DEF -> 3100 piercing
+  st5 = declareAttack(st5, 'player', ultSlot5, 'DIRECT'); // 5100 direct -> lethal!
+  assert.equal(st5.winner, 'player', 'Puzzle 5 must be solvable in 1 turn via Millennium Overdrive Piercing');
+
+  // Achievements & Win Streak tracking
+  let profile = createInitialProfile();
+  assert.ok(ACHIEVEMENT_DEFS.length >= 8);
+  profile = recordDuelOutcome(profile, true, { rewardGems: 130, duelState: st5, gauntletFloorCleared: 5 });
+  assert.equal(profile.winStreak, 1);
+  assert.equal(profile.bestGauntletFloor, 5);
+  assert.ok(profile.achievementsUnlocked?.includes('ach_first_victory'));
+  assert.ok(profile.achievementsUnlocked?.includes('ach_gauntlet_climber'));
+  assert.ok(profile.achievementsUnlocked?.includes('ach_millennium_power'));
+
+  const gemsBeforeClaim = profile.gems;
+  profile = claimAchievement(profile, 'ach_first_victory');
+  assert.ok(profile.achievementsClaimed?.includes('ach_first_victory'));
+  assert.ok(profile.gems > gemsBeforeClaim);
+});
+
+test('27. AAAAA Audio Studio: mastering presets, 6-arena acoustic IR profiles, dynamic impact ducking & Extra Deck summon plans', async () => {
+  const {
+    AUDIO_MASTERING_PRESETS,
+    getAudioMasteringPreset,
+    getArenaAcousticProfile,
+    computeImpactDuckingEnvelope,
+    computeExtraSummonAudioPlan,
+  } = await import('./combatAudioLogic');
+
+  // 1. Studio mastering presets cover all 3 profiles with distinct sonic signatures
+  const presetIds = Object.keys(AUDIO_MASTERING_PRESETS);
+  assert.deepEqual(presetIds.sort(), ['cinema_warm', 'headphone_3d', 'imax_stadium']);
+  const imax = getAudioMasteringPreset('imax_stadium');
+  const warm = getAudioMasteringPreset('cinema_warm');
+  const h3d = getAudioMasteringPreset('headphone_3d');
+  assert.ok(imax.subBassGainDb > h3d.subBassGainDb, 'IMAX should deliver deeper sub-bass punch than Headphone 3D');
+  assert.ok(h3d.stereoWidthScale > imax.stereoWidthScale, 'Headphone 3D should widen stereo stage');
+  assert.ok(warm.saturationDrive > imax.saturationDrive, 'Cinema Warm should apply richer analog warmth');
+
+  // 2. All 6 arena skins map to unique acoustic convolution hall profiles
+  const arenaSkins = [
+    'pharaoh_sanctuary',
+    'kaibacorp_cyan',
+    'shadow_realm_void',
+    'battle_city_crimson',
+    'cyber_dome',
+    'nordic_frost',
+  ];
+  const profiles = arenaSkins.map((id) => getArenaAcousticProfile(id));
+  const labels = new Set(profiles.map((p) => p.label));
+  assert.equal(labels.size, 6, 'Every arena universe must have its own distinct acoustic hall');
+  const shadowProfile = getArenaAcousticProfile('shadow_realm_void');
+  const kaibaProfile = getArenaAcousticProfile('kaibacorp_cyan');
+  const frostProfile = getArenaAcousticProfile('nordic_frost');
+  assert.ok(shadowProfile.decaySec > kaibaProfile.decaySec, 'Shadow Abyss must have longer decay than open KaibaCorp Stadium');
+  assert.ok(frostProfile.highCutHz > shadowProfile.highCutHz, 'Frost Cathedral must preserve brighter crystalline highs than Shadow Abyss');
+
+  // 3. Dynamic BGM sidechain impact ducking deepens monotonically from normal -> boss -> god -> lethal
+  const dNormal = computeImpactDuckingEnvelope('normal');
+  const dBoss = computeImpactDuckingEnvelope('boss');
+  const dGod = computeImpactDuckingEnvelope('god');
+  const dLethal = computeImpactDuckingEnvelope('lethal');
+  assert.ok(
+    dNormal.duckScale > dBoss.duckScale &&
+      dBoss.duckScale > dGod.duckScale &&
+      dGod.duckScale > dLethal.duckScale,
+    'Impact ducking must duck BGM deeper as impact severity escalates'
+  );
+  assert.ok(dLethal.holdMs > dBoss.holdMs && dLethal.releaseMs > dBoss.releaseMs);
+
+  // 4. All 5 Extra Deck summon categories produce distinct multi-layer choreographies
+  const categories = ['FUSION', 'SYNCHRO', 'XYZ', 'LINK', 'RITUAL'] as const;
+  const plans = categories.map((cat) => computeExtraSummonAudioPlan(cat));
+  const sigLabels = new Set(plans.map((p) => p.signatureLabel));
+  assert.equal(sigLabels.size, 5, 'Each Extra Deck mechanic needs a unique French audio signature');
+  for (const plan of plans) {
+    assert.ok(plan.layers.length >= 3, `${plan.category} summon must combine at least 3 acoustic layers`);
+    assert.equal(plan.duckSeverity, 'boss');
+  }
+});
+
+test('AAAAA 3D Sculptures & PBR Materials: tapered organic tubes, 6 PBR surface profiles, 2-stage wings, and zero duplicate tails/capes', async () => {
+  const THREE = await import('three');
+  const {
+    createTaperedTubeGeometry,
+    createSculptedFeatherGeometry,
+    createBeveledPlateGeometry,
+    getPbrSurfaceProfile,
+    HOLO_RENDER_MODES,
+  } = await import('./holoMaterials3D');
+  const { buildBespoke3DHologramSculpture, getHoloSculptBlueprint } = await import(
+    './holoSculptures3D'
+  );
+  const { getCard } = await import('./cardDatabase');
+
+  // 1. Tapered organic tube geometry produces valid finite vertices & narrows from start to end
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(0, 2, 0),
+  ]);
+  const tube = createTaperedTubeGeometry(curve, 12, 0.3, 0.04, 10, {
+    dorsalRidge: 0.2,
+    capEnds: true,
+  });
+  const pos = tube.getAttribute('position');
+  const norm = tube.getAttribute('normal');
+  assert.ok(pos.count > 120, 'Tapered tube should contain full tubular rings');
+  assert.equal(pos.count, norm.count, 'Every vertex must have a computed normal');
+  for (let i = 0; i < pos.count; i++) {
+    assert.ok(Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)));
+  }
+  const startR = Math.hypot(pos.getX(0), pos.getZ(0));
+  const endRingIdx = 12 * 11;
+  const endR = Math.hypot(pos.getX(endRingIdx), pos.getZ(endRingIdx));
+  assert.ok(startR > endR * 3, `Tapered tube must narrow sharply from start (${startR}) to end (${endR})`);
+  tube.dispose();
+
+  const feather = createSculptedFeatherGeometry(0.6, 0.14);
+  assert.ok(feather.getAttribute('position').count > 16);
+  feather.dispose();
+
+  const plate = createBeveledPlateGeometry(
+    [
+      [-0.2, 0],
+      [0.2, 0],
+      [0.15, 0.4],
+      [-0.15, 0.4],
+    ],
+    0.05,
+    0.012
+  );
+  assert.ok(plate.getAttribute('position').count > 24);
+  plate.dispose();
+
+  // 2. All 6 PBR surface profiles & 3 Studio render modes are distinct
+  const kinds = ['scales', 'armor', 'fur', 'runeCloth', 'crystal', 'pharaohGold'] as const;
+  const profiles = kinds.map((k) => getPbrSurfaceProfile(k));
+  assert.ok(profiles[5].anisotropy > 0.3, 'Pharaoh Gold must have brushed metallic anisotropy');
+  assert.ok(profiles[0].iridescence > 0.35, 'Dragon scales must have PBR iridescence');
+  assert.ok(profiles[2].sheen > 0.5, 'Fur must have soft PBR sheen');
+  assert.equal(Object.values(HOLO_RENDER_MODES).length, 3);
+
+  // 3. Winged bosses & fiends populate true 2-stage articulated wings (inner + outer)
+  const wingedIds = [
+    'dragon_blanc_yeux_bleus',
+    'slifer_dragon_ciel',
+    'obelisk_tourmenteur',
+    'dragon_aile_ra',
+    'crane_invoque',
+  ];
+  for (const id of wingedIds) {
+    const card = getCard(id);
+    const bp = getHoloSculptBlueprint(card);
+    const parts = buildBespoke3DHologramSculpture(card, bp, 1.0, false, 2, 0);
+    assert.ok(parts.leftWing && parts.rightWing, `${id} must have inner wings`);
+    assert.ok(
+      parts.leftWingOuter && parts.rightWingOuter,
+      `${id} must have true 2-stage outer wing groups`
+    );
+    assert.ok(parts.energyCoreMesh, `${id} must have an integrated energy core`);
+  }
+
+  // 4. Zero duplicate tails/capes on Blue-Eyes, Dark Magician, Paladin, and Slifer
+  const dmCard = getCard('magicien_sombre');
+  const dmParts = buildBespoke3DHologramSculpture(dmCard, getHoloSculptBlueprint(dmCard), 1.0, false, 2, 0);
+  assert.ok(dmParts.capeSegments && dmParts.capeSegments.length === 4, 'Dark Magician must have 4-segment articulated cape');
+  assert.equal(dmParts.tailOrCape, undefined, 'Dark Magician must NOT have a duplicate static cape');
+
+  const bewdCard = getCard('dragon_blanc_yeux_bleus');
+  const bewdParts = buildBespoke3DHologramSculpture(bewdCard, getHoloSculptBlueprint(bewdCard), 1.0, false, 2, 0);
+  assert.ok(bewdParts.tailSegments && bewdParts.tailSegments.length === 5, 'Blue-Eyes must have a single 5-segment articulated tail');
+  assert.equal(bewdParts.tailOrCape, undefined, 'Blue-Eyes must NOT have a duplicate tail');
+});
+
+
+

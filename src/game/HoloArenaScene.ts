@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { getCard, getOfficialCardArtUrl, OFFICIAL_CARD_BACK_URL } from './cardDatabase';
 import {
   ArticulatedHoloParts,
@@ -11,6 +15,15 @@ import {
   buildSpellTrap3DHologramProp,
   getHoloSculptBlueprint,
 } from './holoSculptures3D';
+import {
+  ArenaUniverseConfig,
+  UniverseWorldHandles,
+  animateUniverseWorld,
+  buildCompleteUniverseWorld,
+  createUniversePlaymatTexture,
+  disposeUniverseWorld,
+  getArenaUniverseConfig,
+} from './arenaUniverses3D';
 import { ArenaSkinId, CompanionId, DuelState, FieldMonsterSlot, MonsterAttribute } from './types';
 import vfxMagicCircleUrl from '../assets/images/vfx_magic_circle_1796671097180.jpg';
 import vfxSwordSlashUrl from '../assets/images/vfx_sword_slash_1796671098006.jpg';
@@ -18,8 +31,6 @@ import vfxGlassShatterUrl from '../assets/images/vfx_glass_shatter_1796671098111
 import vfxDivinePillarUrl from '../assets/images/vfx_divine_pillar_1796671100461.jpg';
 import vfxElementalAuraUrl from '../assets/images/vfx_elemental_aura_1796671101019.jpg';
 import vfxGoldenBurstUrl from '../assets/images/vfx_golden_burst_1796669127144.jpg';
-import arenaColosseumSkyUrl from '../assets/images/arena_colosseum_sky_1796673699607.jpg';
-import arenaStoneTileUrl from '../assets/images/arena_stone_tile_1796673700051.jpg';
 import vfxImpactHitsparksUrl from '../assets/images/vfx_impact_hitsparks_1796673700655.jpg';
 import vfxEnergyWaveUrl from '../assets/images/vfx_energy_wave_1796673702928.jpg';
 
@@ -34,6 +45,8 @@ const ATTRIBUTE_AURA_COLORS: Record<MonsterAttribute, string> = {
 };
 
 export type BoardDropKind = 'MONSTER' | 'ST' | 'FIELD';
+
+export type ArenaCameraPreset = 'TACTICAL' | 'DUELIST_POV' | 'CINEMATIC_LOW' | 'AERIAL';
 
 export interface BoardDropZone {
   kind: BoardDropKind;
@@ -156,83 +169,6 @@ interface GlassShardSlot {
   targetGyPos?: THREE.Vector3;
 }
 
-const ARENA_THEMES: Record<
-  ArenaSkinId,
-  {
-    bg: number;
-    matBase: string;
-    grid: string;
-    gold: string;
-    accent: number;
-    secondary: number;
-    rim: number;
-  }
-> = {
-  millennium_gold: {
-    bg: 0x090b12,
-    matBase: '#111624',
-    grid: '#e2b346',
-    gold: '#facc15',
-    accent: 0xeab308,
-    secondary: 0x38bdf8,
-    rim: 0xf59e0b,
-  },
-  kaibacorp_cyan: {
-    bg: 0x060b14,
-    matBase: '#0b1526',
-    grid: '#22d3ee',
-    gold: '#38bdf8',
-    accent: 0x22d3ee,
-    secondary: 0xeab308,
-    rim: 0x38bdf8,
-  },
-  battle_city_crimson: {
-    bg: 0x10070c,
-    matBase: '#1c0d16',
-    grid: '#f43f5e',
-    gold: '#fbbf24',
-    accent: 0xf43f5e,
-    secondary: 0xf59e0b,
-    rim: 0xfb7185,
-  },
-  shadow_realm_void: {
-    bg: 0x0c0416,
-    matBase: '#170a29',
-    grid: '#c084fc',
-    gold: '#e879f9',
-    accent: 0xa855f7,
-    secondary: 0xf43f5e,
-    rim: 0xd946ef,
-  },
-  pharaoh_sanctuary: {
-    bg: 0x120d05,
-    matBase: '#221708',
-    grid: '#fbbf24',
-    gold: '#fde047',
-    accent: 0xf59e0b,
-    secondary: 0xfacc15,
-    rim: 0xfbbf24,
-  },
-  cyber_dome: {
-    bg: 0x04110e,
-    matBase: '#07211b',
-    grid: '#10b981',
-    gold: '#34d399',
-    accent: 0x10b981,
-    secondary: 0x22d3ee,
-    rim: 0x34d399,
-  },
-  nordic_frost: {
-    bg: 0x04101f,
-    matBase: '#071b33',
-    grid: '#38bdf8',
-    gold: '#7dd3fc',
-    accent: 0x38bdf8,
-    secondary: 0x2dd4bf,
-    rim: 0x67e8f9,
-  },
-};
-
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 const _vec3C = new THREE.Vector3();
@@ -259,6 +195,25 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+    grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.34)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function createHologramShaderMaterial(
   hexColor: string,
   opacity = 0.78,
@@ -270,6 +225,7 @@ function createHologramShaderMaterial(
       uColor: { value: new THREE.Color(hexColor) },
       uOpacity: { value: opacity },
       uGlitch: { value: baseGlitch },
+      uHitFlash: { value: 0 },
     },
     vertexShader: `
       uniform float uTime;
@@ -277,13 +233,15 @@ function createHologramShaderMaterial(
       varying vec3 vNormal;
       varying vec3 vWorldPos;
       varying float vLocalY;
+      varying vec2 vUv;
 
       void main() {
         vec3 pos = position;
-        float scan = sin(pos.y * 18.0 - uTime * 8.0);
-        float crack = sin(pos.y * 42.0 + uTime * 22.0) * step(0.65, fract(uTime * 3.7));
-        pos.x += (scan * 0.008 + crack * 0.06 * uGlitch) * (1.0 + uGlitch * 3.5);
+        float scan = sin(pos.y * 20.0 - uTime * 8.5);
+        float crack = sin(pos.y * 46.0 + uTime * 24.0) * step(0.62, fract(uTime * 3.9));
+        pos.x += (scan * 0.007 + crack * 0.065 * uGlitch) * (1.0 + uGlitch * 3.6);
         vLocalY = pos.y;
+        vUv = uv;
         vNormal = normalize(mat3(modelMatrix) * normal);
         vec4 worldPos = modelMatrix * vec4(pos, 1.0);
         vWorldPos = worldPos.xyz;
@@ -295,22 +253,34 @@ function createHologramShaderMaterial(
       uniform vec3 uColor;
       uniform float uOpacity;
       uniform float uGlitch;
+      uniform float uHitFlash;
       varying vec3 vNormal;
       varying vec3 vWorldPos;
       varying float vLocalY;
+      varying vec2 vUv;
 
       void main() {
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
         float ndv = abs(dot(normalize(vNormal), viewDir));
-        float fresnel = pow(1.0 - ndv, 1.8);
-        float scanlines = 0.74 + 0.26 * sin(vLocalY * 36.0 - uTime * 8.5);
-        float pulseBand = smoothstep(0.86, 1.0, sin(vLocalY * 4.0 - uTime * 2.8));
+        float fresnel = pow(1.0 - ndv, 1.75);
+        float rimSharp = pow(1.0 - ndv, 3.6);
 
-        vec3 glitchTint = mix(uColor, vec3(1.0, 0.25, 0.38), clamp(uGlitch * 0.7, 0.0, 0.7));
-        vec3 coreColor = mix(glitchTint * 0.8, vec3(0.96, 0.99, 1.0), fresnel * 0.78 + pulseBand * 0.42);
-        float alpha = clamp((0.36 + fresnel * 0.64 + pulseBand * 0.22) * scanlines * uOpacity, 0.22, 0.94);
+        // Micro Solid-Vision scanlines & upward holographic energy pulse
+        float scanlines = 0.78 + 0.22 * sin(vLocalY * 42.0 - uTime * 9.2);
+        float hexLattice = 0.92 + 0.08 * sin(vWorldPos.x * 26.0 + vLocalY * 18.0) * cos(vWorldPos.z * 26.0 - vLocalY * 18.0);
+        float pulseBand = smoothstep(0.84, 1.0, sin(vLocalY * 4.4 - uTime * 3.1));
 
-        gl_FragColor = vec4(coreColor + glitchTint * uGlitch * 0.4, alpha);
+        // Chromatic Fresnel edge dispersion (gold-cyan spectral prism rim)
+        vec3 prismRim = mix(vec3(0.28, 0.92, 1.0), vec3(1.0, 0.88, 0.42), 0.5 + 0.5 * sin(vLocalY * 6.0 - uTime * 2.5));
+        vec3 glitchTint = mix(uColor, vec3(1.0, 0.24, 0.38), clamp(uGlitch * 0.72, 0.0, 0.72));
+        vec3 coreColor = mix(glitchTint * 0.82, vec3(0.97, 0.99, 1.0), fresnel * 0.74 + pulseBand * 0.44);
+        coreColor += prismRim * rimSharp * 0.65;
+
+        // 50ms fighting-game white hit-flash on direct combat recoil
+        coreColor = mix(coreColor, vec3(1.0, 0.98, 0.92), clamp(uHitFlash, 0.0, 1.0));
+        float alpha = clamp((0.38 + fresnel * 0.62 + pulseBand * 0.24 + uHitFlash * 0.35) * scanlines * hexLattice * uOpacity, 0.24, 0.96);
+
+        gl_FragColor = vec4(coreColor + glitchTint * uGlitch * 0.42, alpha);
       }
     `,
     transparent: true,
@@ -320,159 +290,34 @@ function createHologramShaderMaterial(
   });
 }
 
-/**
- * Generates an authentic Master Duel Neo-Egyptian & KaibaCorp Playmat texture
- * with engraved Millennium Eye medallion, Egyptian border glyphs, and official zone frames.
- */
-function createMasterDuelMatTexture(
-  theme: (typeof ARENA_THEMES)[ArenaSkinId],
-  maxAnisotropy: number
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 1024;
-  const ctx = canvas.getContext('2d')!;
-
-  // Rich lapis/obsidian stone playmat base
-  const grad = ctx.createRadialGradient(512, 512, 80, 512, 512, 680);
-  grad.addColorStop(0, '#182238');
-  grad.addColorStop(0.55, theme.matBase);
-  grad.addColorStop(1, '#060911');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 1024, 1024);
-
-  // Subtle geometric stone/circuit lines
-  ctx.strokeStyle = 'rgba(226, 179, 70, 0.09)';
-  ctx.lineWidth = 1.5;
-  for (let i = 0; i <= 1024; i += 64) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i, 1024);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, i);
-    ctx.lineTo(1024, i);
-    ctx.stroke();
-  }
-
-  // Ornate Neo-Egyptian double gold border frame
-  ctx.strokeStyle = theme.grid;
-  ctx.lineWidth = 6;
-  ctx.strokeRect(20, 20, 984, 984);
-  ctx.lineWidth = 2;
-  ctx.globalAlpha = 0.6;
-  ctx.strokeRect(36, 36, 952, 952);
-  ctx.globalAlpha = 1;
-
-  // Center Duel Dividing Line + Millennium Pyramid & Eye Medallion
-  ctx.strokeStyle = theme.grid;
-  ctx.globalAlpha = 0.55;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(36, 512);
-  ctx.lineTo(988, 512);
-  ctx.stroke();
-
-  // Center Medallion
-  ctx.beginPath();
-  ctx.arc(512, 512, 92, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(10, 14, 24, 0.85)';
-  ctx.fill();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = theme.gold;
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(512, 512, 68, 0, Math.PI * 2);
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = theme.grid;
-  ctx.stroke();
-
-  // Inverted Millennium Triangle + Eye inside medallion
-  ctx.beginPath();
-  ctx.moveTo(512, 566);
-  ctx.lineTo(462, 474);
-  ctx.lineTo(562, 474);
-  ctx.closePath();
-  ctx.strokeStyle = '#facc15';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.ellipse(512, 506, 22, 12, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(512, 506, 5, 0, Math.PI * 2);
-  ctx.fillStyle = '#22d3ee';
-  ctx.fill();
-  ctx.globalAlpha = 1;
-
-  // Draw official Yu-Gi-Oh! Zone Outlines on the Playmat
-  const drawZoneBox = (
-    cx: number,
-    cy: number,
-    w: number,
-    h: number,
-    stroke: string,
-    label: string
-  ) => {
-    ctx.save();
-    ctx.fillStyle = 'rgba(7, 11, 20, 0.55)';
-    ctx.fillRect(cx - w / 2, cy - h / 2, w, h);
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 3;
-    ctx.strokeRect(cx - w / 2, cy - h / 2, w, h);
-    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(cx - w / 2 + 6, cy - h / 2 + 6, w - 12, h - 12);
-    ctx.fillStyle = stroke;
-    ctx.globalAlpha = 0.55;
-    ctx.font = 'bold 16px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, cx, cy);
-    ctx.restore();
-  };
-
-  // 5 Monster Zones & 5 Spell/Trap Zones per side
-  const colXs = [232, 372, 512, 652, 792];
-  for (let i = 0; i < 5; i++) {
-    // Opponent Spell/Trap (top back) & Monster (top front)
-    drawZoneBox(colXs[i], 148, 108, 134, 'rgba(244, 114, 182, 0.65)', 'M / P');
-    drawZoneBox(colXs[i], 332, 114, 142, 'rgba(250, 204, 21, 0.8)', 'MONSTRE');
-
-    // Player Monster (bottom front) & Spell/Trap (bottom back)
-    drawZoneBox(colXs[i], 692, 114, 142, 'rgba(56, 189, 248, 0.85)', 'MONSTRE');
-    drawZoneBox(colXs[i], 876, 108, 134, 'rgba(45, 212, 191, 0.72)', 'M / P');
-  }
-
-  // Side official zones (Field Spell, Extra Deck, Graveyard, Deck)
-  drawZoneBox(102, 692, 92, 128, 'rgba(52, 211, 153, 0.75)', 'TERRAIN');
-  drawZoneBox(102, 876, 92, 128, 'rgba(192, 132, 252, 0.75)', 'EXTRA');
-  drawZoneBox(922, 692, 92, 128, 'rgba(148, 163, 184, 0.75)', 'CIM.');
-  drawZoneBox(922, 876, 92, 128, 'rgba(250, 204, 21, 0.85)', 'DECK');
-
-  drawZoneBox(922, 332, 92, 128, 'rgba(52, 211, 153, 0.65)', 'TERRAIN');
-  drawZoneBox(922, 148, 92, 128, 'rgba(192, 132, 252, 0.65)', 'EXTRA');
-  drawZoneBox(102, 332, 92, 128, 'rgba(148, 163, 184, 0.65)', 'CIM.');
-  drawZoneBox(102, 148, 92, 128, 'rgba(250, 204, 21, 0.75)', 'DECK');
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
-}
-
 export class HoloArenaScene {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private lastNow = performance.now();
   private elapsed = 0;
   private isSoftwareGl: boolean;
+  private contextLost = false;
   private frameId = 0;
   private disposed = false;
+  private contactShadowTex: THREE.CanvasTexture;
+
+  // Live 3D Battle Phase Targeting Laser Arc (Zero-GC pre-allocated geometry)
+  private targetArcGroup = new THREE.Group();
+  private targetArcLine!: THREE.Line;
+  private targetArcPositions = new Float32Array(25 * 3);
+  private targetArcMat!: THREE.LineBasicMaterial;
+  private targetReticleRing!: THREE.Mesh;
+  private targetReticleInner!: THREE.Mesh;
+  private targetEnergyBead!: THREE.Mesh;
+  private targetArcActive = false;
+  private targetArcOrigin = new THREE.Vector3();
+  private targetArcEnd = new THREE.Vector3();
+  private onContextLostBound: (e: Event) => void;
+  private onContextRestoredBound: () => void;
 
   private holograms = new Map<string, ActiveHologram>();
   private dyingHolograms: DyingHologram[] = [];
@@ -496,15 +341,16 @@ export class HoloArenaScene {
     goldenBurst: THREE.Texture;
     impactHitsparks: THREE.Texture;
     energyWave: THREE.Texture;
-    colosseumSky: THREE.Texture;
-    stoneTile: THREE.Texture;
   };
 
-  // Animated Colosseum architectural elements
-  private obeliskPyramids: THREE.Mesh[] = [];
-  private brazierFlames: THREE.Mesh[] = [];
+  // Dynamic Universe-Swappable Arena Architecture & Lighting Handles
   private overheadHaloRing: THREE.Group | null = null;
-  private skyBeamMeshes: THREE.Mesh[] = [];
+  private haloOuterMat: THREE.MeshBasicMaterial | null = null;
+  private haloInnerMat: THREE.MeshBasicMaterial | null = null;
+  private platformMat: THREE.MeshStandardMaterial | null = null;
+  private platformSkirtMat: THREE.MeshStandardMaterial | null = null;
+  private railMat: THREE.MeshStandardMaterial | null = null;
+  private universeWorldHandles: UniverseWorldHandles | null = null;
 
   // Dynamic 3D Deck / Extra / Graveyard physical card stacks
   private stackMeshes: {
@@ -540,10 +386,12 @@ export class HoloArenaScene {
   private readonly introFlyInDuration = 1.45;
   private slowMoTimer = 0;
 
-  // Free 3D Orbit Camera & Hologram Inspection Zoom State
+  // Free 3D Orbit Camera, Presets & Hologram Inspection Zoom State
+  private cameraPreset: ArenaCameraPreset = 'TACTICAL';
   private orbitYaw = 0;
   private orbitPitch = 0;
   private orbitZoom = 1.0;
+  private companionMaterials: THREE.ShaderMaterial[] = [];
   private inspectedZone: { owner: 'player' | 'opponent'; zoneIndex: number; cardId: string } | null =
     null;
 
@@ -552,6 +400,9 @@ export class HoloArenaScene {
   private criticalCrackGroup = new THREE.Group();
   private criticalCrackMats: THREE.MeshBasicMaterial[] = [];
   private criticalStormCooldown = 1.5;
+  private hemiLight: THREE.HemisphereLight | null = null;
+  private keyLight: THREE.DirectionalLight | null = null;
+  private warmCoreLight: THREE.PointLight | null = null;
   private rimLight1: THREE.PointLight | null = null;
   private rimLight2: THREE.PointLight | null = null;
 
@@ -617,17 +468,12 @@ export class HoloArenaScene {
       goldenBurst: loadVfxTex(vfxGoldenBurstUrl),
       impactHitsparks: loadVfxTex(vfxImpactHitsparksUrl),
       energyWave: loadVfxTex(vfxEnergyWaveUrl),
-      colosseumSky: loadVfxTex(arenaColosseumSkyUrl),
-      stoneTile: loadVfxTex(arenaStoneTileUrl),
     };
-    this.vfxTextures.stoneTile.wrapS = THREE.RepeatWrapping;
-    this.vfxTextures.stoneTile.wrapT = THREE.RepeatWrapping;
-    this.vfxTextures.stoneTile.repeat.set(9, 9);
 
     this.scene = new THREE.Scene();
-    const theme = ARENA_THEMES[initialSkin];
-    this.scene.background = new THREE.Color(theme.bg);
-    this.scene.fog = new THREE.FogExp2(theme.bg, 0.0115);
+    const uniCfg = getArenaUniverseConfig(initialSkin);
+    this.scene.background = new THREE.Color(uniCfg.sky.bgHex);
+    this.scene.fog = new THREE.FogExp2(uniCfg.sky.fogHex, uniCfg.sky.fogDensity);
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 240);
@@ -643,7 +489,7 @@ export class HoloArenaScene {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = uniCfg.lighting.exposure;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
     );
@@ -651,23 +497,56 @@ export class HoloArenaScene {
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.cardBackTex.anisotropy = maxAniso;
+    this.contactShadowTex = createContactShadowTexture();
+
+    this.onContextLostBound = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    this.onContextRestoredBound = () => {
+      this.contextLost = false;
+      this.lastNow = performance.now();
+    };
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
+
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.container.appendChild(this.renderer.domElement);
 
+    // GPU-only Selective Cinematic Bloom Pipeline (EffectComposer + UnrealBloomPass + OutputPass)
+    if (!this.isSoftwareGl) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      this.composer.setSize(width, height);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(160, Math.floor(width / 2)), Math.max(120, Math.floor(height / 2))),
+        0.38,
+        0.46,
+        0.82
+      );
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    }
+
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.setupLighting(theme);
-    this.buildMasterDuelArena(theme);
+    this.setupLighting(uniCfg);
+    this.buildMasterDuelArena(uniCfg);
     this.buildDragPreviewSystem();
+    this.buildTargetArcSystem();
     this.scene.add(this.arenaRoot);
     this.scene.add(this.holoRoot);
     this.scene.add(this.fxRoot);
     this.scene.add(this.companionGroup);
     this.scene.add(this.dragRoot);
+    this.scene.add(this.targetArcGroup);
     this.setCompanion(initialCompanion);
 
     // Pooled holographic particle shards (Zero GC)
@@ -774,9 +653,17 @@ export class HoloArenaScene {
 
   private setCompanion(companion: CompanionId): void {
     this.currentCompanion = companion;
+    this.companionMaterials = [];
     while (this.companionGroup.children.length > 0) {
       const child = this.companionGroup.children[0];
       this.companionGroup.remove(child);
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
     }
     if (companion === 'none') return;
 
@@ -786,22 +673,117 @@ export class HoloArenaScene {
         : companion === 'bebe_dragon'
           ? '#fb923c'
           : '#e879f9';
-    const mat = createHologramShaderMaterial(color, 0.85);
-    const core = new THREE.Mesh(
-      companion === 'kuriboh'
-        ? new THREE.IcosahedronGeometry(0.42, 1)
-        : new THREE.ConeGeometry(0.32, 0.78, 7),
-      mat
-    );
-    core.position.y = 0.72;
-    this.companionGroup.add(core);
+    const mat = createHologramShaderMaterial(color, 0.88);
+    this.companionMaterials.push(mat);
+
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(color),
+      emissive: new THREE.Color(color),
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
+      metalness: 0.6,
+    });
+
+    if (companion === 'kuriboh') {
+      // Composite 10-part holographic Kuriboh mascot (fluffy body + tufted crown + ears + wings + eyes + paws)
+      const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.42, 2), mat);
+      body.position.y = 0.76;
+      this.companionGroup.add(body);
+
+      const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.26, 6), accentMat);
+      tuft.position.set(0, 1.18, 0);
+      this.companionGroup.add(tuft);
+
+      for (const side of [-1, 1]) {
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.28, 5), mat);
+        ear.position.set(side * 0.26, 1.06, 0.04);
+        ear.rotation.z = -side * 0.42;
+        this.companionGroup.add(ear);
+
+        const wing = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.16, 0.04), accentMat);
+        wing.position.set(side * 0.46, 0.82, -0.08);
+        wing.rotation.z = side * 0.32;
+        this.companionGroup.add(wing);
+
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), eyeMat);
+        eye.position.set(side * 0.14, 0.82, 0.35);
+        this.companionGroup.add(eye);
+
+        const paw = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), accentMat);
+        paw.position.set(side * 0.2, 0.44, 0.12);
+        this.companionGroup.add(paw);
+      }
+    } else if (companion === 'bebe_dragon') {
+      // Composite 10-part holographic Bébé Dragon (torso + head + snout + horns + twin wings + tail)
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.34, 6, 12), mat);
+      torso.position.set(0, 0.72, 0);
+      torso.rotation.x = 0.24;
+      this.companionGroup.add(torso);
+
+      const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), mat);
+      head.position.set(0, 1.04, 0.18);
+      this.companionGroup.add(head);
+
+      const snout = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.24), accentMat);
+      snout.position.set(0, 0.98, 0.36);
+      this.companionGroup.add(snout);
+
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.54, 6), accentMat);
+      tail.position.set(0, 0.56, -0.34);
+      tail.rotation.x = -1.15;
+      this.companionGroup.add(tail);
+
+      for (const side of [-1, 1]) {
+        const horn = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.22, 5), eyeMat);
+        horn.position.set(side * 0.12, 1.24, 0.12);
+        horn.rotation.z = -side * 0.25;
+        this.companionGroup.add(horn);
+
+        const wing = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.52, 4), accentMat);
+        wing.position.set(side * 0.42, 0.88, -0.06);
+        wing.rotation.z = -side * 1.1;
+        this.companionGroup.add(wing);
+
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), eyeMat);
+        eye.position.set(side * 0.11, 1.07, 0.34);
+        this.companionGroup.add(eye);
+      }
+    } else {
+      // Composite 9-part Arcane Magicienne Crystal Orb (crystal core + crown hat + dual gyro rings + 4 orbiting mana gems)
+      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 1), mat);
+      core.position.y = 0.84;
+      this.companionGroup.add(core);
+
+      const hatBrim = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.04, 8, 24), accentMat);
+      hatBrim.rotation.x = Math.PI / 2;
+      hatBrim.position.y = 1.12;
+      this.companionGroup.add(hatBrim);
+
+      const hatCone = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.44, 8), accentMat);
+      hatCone.position.set(0, 1.32, 0);
+      hatCone.rotation.z = 0.14;
+      this.companionGroup.add(hatCone);
+
+      const gyroRing = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.022, 8, 28), eyeMat);
+      gyroRing.position.y = 0.84;
+      gyroRing.rotation.x = 0.72;
+      this.companionGroup.add(gyroRing);
+
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * Math.PI) / 2;
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.07, 0), eyeMat);
+        gem.position.set(Math.cos(ang) * 0.48, 0.84, Math.sin(ang) * 0.48);
+        this.companionGroup.add(gem);
+      }
+    }
 
     const halo = new THREE.Mesh(
-      new THREE.TorusGeometry(0.5, 0.025, 8, 24),
+      new THREE.TorusGeometry(0.54, 0.028, 8, 28),
       new THREE.MeshBasicMaterial({
         color: new THREE.Color(color),
         transparent: true,
-        opacity: 0.7,
+        opacity: 0.78,
         blending: THREE.AdditiveBlending,
       })
     );
@@ -811,12 +793,14 @@ export class HoloArenaScene {
     this.companionGroup.position.set(-6.05, 0.15, 2.35);
   }
 
-  private setupLighting(theme: (typeof ARENA_THEMES)[ArenaSkinId]): void {
-    const hemi = new THREE.HemisphereLight(0xb8dcff, 0x16121f, 1.05);
+  private setupLighting(cfg: ArenaUniverseConfig): void {
+    const lt = cfg.lighting;
+    const hemi = new THREE.HemisphereLight(lt.hemiSky, lt.hemiGround, lt.hemiIntensity);
     this.scene.add(hemi);
+    this.hemiLight = hemi;
 
-    const key = new THREE.DirectionalLight(0xfff1d6, 1.85);
-    key.position.set(7, 15, 9);
+    const key = new THREE.DirectionalLight(lt.keyColor, lt.keyIntensity);
+    key.position.set(lt.keyPos[0], lt.keyPos[1], lt.keyPos[2]);
     if (!this.isSoftwareGl) {
       key.castShadow = true;
       key.shadow.mapSize.set(1024, 1024);
@@ -828,20 +812,22 @@ export class HoloArenaScene {
       key.shadow.normalBias = 0.02;
     }
     this.scene.add(key);
+    this.keyLight = key;
 
-    const rim = new THREE.PointLight(theme.rim, 22, 34, 1.4);
+    const rim = new THREE.PointLight(lt.rim1Color, lt.rim1Intensity, 36, 1.4);
     rim.position.set(-8.5, 6.2, -6.5);
     this.scene.add(rim);
     this.rimLight1 = rim;
 
-    const rim2 = new THREE.PointLight(theme.secondary, 20, 34, 1.4);
+    const rim2 = new THREE.PointLight(lt.rim2Color, lt.rim2Intensity, 36, 1.4);
     rim2.position.set(8.5, 6.2, -6.5);
     this.scene.add(rim2);
     this.rimLight2 = rim2;
 
-    const warmCore = new THREE.PointLight(0xf59e0b, 14, 24, 1.6);
+    const warmCore = new THREE.PointLight(lt.coreColor, lt.coreIntensity, 26, 1.6);
     warmCore.position.set(0, 4.8, 0);
     this.scene.add(warmCore);
+    this.warmCoreLight = warmCore;
   }
 
   /**
@@ -858,10 +844,37 @@ export class HoloArenaScene {
   }
 
   public resetCameraOrbit(): void {
+    this.cameraPreset = 'TACTICAL';
     this.orbitYaw = 0;
     this.orbitPitch = 0;
     this.orbitZoom = 1.0;
     this.inspectedZone = null;
+  }
+
+  public setCameraPreset(preset: ArenaCameraPreset): void {
+    this.cameraPreset = preset;
+    this.inspectedZone = null;
+    if (preset === 'TACTICAL') {
+      this.orbitYaw = 0;
+      this.orbitPitch = 0;
+      this.orbitZoom = 1.0;
+    } else if (preset === 'DUELIST_POV') {
+      this.orbitYaw = 0.08;
+      this.orbitPitch = -0.24;
+      this.orbitZoom = 0.84;
+    } else if (preset === 'CINEMATIC_LOW') {
+      this.orbitYaw = -0.22;
+      this.orbitPitch = -0.32;
+      this.orbitZoom = 0.76;
+    } else if (preset === 'AERIAL') {
+      this.orbitYaw = 0;
+      this.orbitPitch = 0.44;
+      this.orbitZoom = 1.06;
+    }
+  }
+
+  public getCameraPreset(): ArenaCameraPreset {
+    return this.cameraPreset;
   }
 
   public inspectHologramZone(
@@ -894,6 +907,103 @@ export class HoloArenaScene {
     zone: { owner: 'player' | 'opponent'; zoneIndex: number } | null
   ): void {
     this.hoveredMonsterZone = zone;
+  }
+
+  private buildTargetArcSystem(): void {
+    const arcGeo = new THREE.BufferGeometry();
+    arcGeo.setAttribute('position', new THREE.BufferAttribute(this.targetArcPositions, 3));
+    this.targetArcMat = new THREE.LineBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.targetArcLine = new THREE.Line(arcGeo, this.targetArcMat);
+    this.targetArcLine.frustumCulled = false;
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.targetReticleRing = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.78, 28), ringMat);
+    this.targetReticleRing.rotation.x = -Math.PI / 2;
+    this.targetReticleRing.position.y = 0.08;
+
+    const innerMat = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.75,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.targetReticleInner = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.42, 6), innerMat);
+    this.targetReticleInner.rotation.x = -Math.PI / 2;
+    this.targetReticleInner.position.y = 0.09;
+
+    const beadMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.targetEnergyBead = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), beadMat);
+
+    this.targetArcGroup.add(
+      this.targetArcLine,
+      this.targetReticleRing,
+      this.targetReticleInner,
+      this.targetEnergyBead
+    );
+    this.targetArcGroup.visible = false;
+  }
+
+  /**
+   * Displays a real-time 3D curved Solid-Vision targeting laser arc during Battle Phase
+   * from the selected allied attacker to the hovered enemy monster (or opponent direct zone).
+   */
+  public setAttackTargetLine(
+    attackerSlotIndex: number | null,
+    target: number | 'DIRECT' | null
+  ): void {
+    if (attackerSlotIndex === null || target === null) {
+      this.targetArcActive = false;
+      this.targetArcGroup.visible = false;
+      return;
+    }
+    const start = this.getMonsterZoneWorldPosition('player', attackerSlotIndex);
+    const end =
+      target === 'DIRECT'
+        ? _vec3A.set(0, 0.55, -3.55)
+        : this.getMonsterZoneWorldPosition('opponent', target);
+
+    this.targetArcOrigin.set(start.x, 1.05, start.z);
+    this.targetArcEnd.set(end.x, target === 'DIRECT' ? 0.85 : 1.05, end.z);
+    this.targetArcMat.color.setHex(target === 'DIRECT' ? 0xfacc15 : 0xf43f5e);
+
+    const segs = 24;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const x = this.targetArcOrigin.x + (this.targetArcEnd.x - this.targetArcOrigin.x) * t;
+      const z = this.targetArcOrigin.z + (this.targetArcEnd.z - this.targetArcOrigin.z) * t;
+      const lift = Math.sin(t * Math.PI) * 1.45;
+      const y = this.targetArcOrigin.y + (this.targetArcEnd.y - this.targetArcOrigin.y) * t + lift;
+      this.targetArcPositions[i * 3] = x;
+      this.targetArcPositions[i * 3 + 1] = y;
+      this.targetArcPositions[i * 3 + 2] = z;
+    }
+    (this.targetArcLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.targetReticleRing.position.set(this.targetArcEnd.x, 0.08, this.targetArcEnd.z);
+    this.targetReticleInner.position.set(this.targetArcEnd.x, 0.095, this.targetArcEnd.z);
+
+    this.targetArcActive = true;
+    this.targetArcGroup.visible = true;
   }
 
   public isCameraModified(): boolean {
@@ -944,198 +1054,66 @@ export class HoloArenaScene {
     return null;
   }
 
-  private buildMasterDuelArena(theme: (typeof ARENA_THEMES)[ArenaSkinId]): void {
+  private buildMasterDuelArena(cfg: ArenaUniverseConfig): void {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.vfxTextures.stoneTile.anisotropy = maxAniso;
+    const pl = cfg.platform;
 
-    // 1. Panoramic Night Egyptian Colosseum & KaibaCorp Stadium Sky Dome
-    const skyDome = new THREE.Mesh(
-      new THREE.SphereGeometry(62, 32, 18),
-      new THREE.MeshBasicMaterial({
-        map: this.vfxTextures.colosseumSky,
-        side: THREE.BackSide,
-        fog: false,
-        color: 0xd8e2f5,
-      })
-    );
-    skyDome.position.y = 4.5;
-    skyDome.rotation.y = Math.PI * 0.5;
-    this.arenaRoot.add(skyDome);
-
-    // 2. Carved Obsidian & Gold Egyptian Courtyard Floor
-    const outerFloor = new THREE.Mesh(
-      new THREE.CylinderGeometry(28, 30, 0.7, 36),
-      new THREE.MeshStandardMaterial({
-        map: this.vfxTextures.stoneTile,
-        color: 0x9aa4bd,
-        roughness: 0.72,
-        metalness: 0.28,
-      })
-    );
-    outerFloor.position.y = -0.78;
-    this.arenaRoot.add(outerFloor);
-
-    // 3. Stepped Hollow Egyptian Colosseum Amphitheater Tiers framing the back & flanks
-    const sandstoneDark = new THREE.MeshStandardMaterial({
-      color: 0x221d2b,
-      roughness: 0.78,
-      metalness: 0.22,
-      side: THREE.DoubleSide,
-    });
-    const sandstoneTop = new THREE.MeshStandardMaterial({
-      map: this.vfxTextures.stoneTile,
-      color: 0x3b3347,
-      roughness: 0.76,
-      metalness: 0.22,
-      side: THREE.DoubleSide,
-    });
-    const goldInlayMat = new THREE.MeshStandardMaterial({
-      color: theme.accent,
-      emissive: theme.accent,
-      emissiveIntensity: 0.65,
-      roughness: 0.26,
-      metalness: 0.85,
-    });
-
-    // True hollow amphitheater horseshoe arcs (open toward camera at +Z, centered around -Z backdrop)
-    const tierSpecs = [
-      { inner: 10.6, outer: 13.8, baseY: -0.45, h: 0.85 },
-      { inner: 13.6, outer: 17.2, baseY: 0.4, h: 1.05 },
-      { inner: 17.0, outer: 21.4, baseY: 1.45, h: 1.35 },
-    ];
-    for (const tier of tierSpecs) {
-      // Inner vertical riser wall (openEnded = true -> NO solid interior cap blocking the arena!)
-      const riserWall = new THREE.Mesh(
-        new THREE.CylinderGeometry(
-          tier.inner,
-          tier.inner,
-          tier.h,
-          40,
-          1,
-          true,
-          Math.PI * 0.42,
-          Math.PI * 1.16
-        ),
-        sandstoneDark
-      );
-      riserWall.position.set(0, tier.baseY + tier.h * 0.5, -1.0);
-      this.arenaRoot.add(riserWall);
-
-      // Hollow horizontal step tread ring around the back & flanks
-      const stepTread = new THREE.Mesh(
-        new THREE.RingGeometry(
-          tier.inner,
-          tier.outer,
-          40,
-          1,
-          Math.PI * 0.08,
-          Math.PI * 0.84
-        ),
-        sandstoneTop
-      );
-      stepTread.rotation.x = -Math.PI / 2;
-      stepTread.position.set(0, tier.baseY + tier.h, -1.0);
-      this.arenaRoot.add(stepTread);
-
-      // Luminous gold architectural trim inlay along each step rim
-      const trimRing = new THREE.Mesh(
-        new THREE.TorusGeometry(tier.inner + 0.04, 0.065, 8, 48, Math.PI * 0.84),
-        goldInlayMat
-      );
-      trimRing.rotation.x = Math.PI / 2;
-      trimRing.rotation.z = Math.PI * 1.08;
-      trimRing.position.set(0, tier.baseY + tier.h + 0.02, -1.0);
-      this.arenaRoot.add(trimRing);
-    }
-
-    // 4. Instanced Egyptian Colonnade Temple Pillars Ring (18 monumental pillars crowning the amphitheater)
-    const pillarCount = 18;
-    const pillarShaftGeo = new THREE.CylinderGeometry(0.4, 0.54, 6.2, 8);
-    const pillarMat = new THREE.MeshStandardMaterial({
-      color: 0x2e2838,
-      roughness: 0.65,
-      metalness: 0.34,
-    });
-    const pillarInst = new THREE.InstancedMesh(pillarShaftGeo, pillarMat, pillarCount);
-    const capGeo = new THREE.BoxGeometry(1.36, 0.42, 1.36);
-    const capInst = new THREE.InstancedMesh(capGeo, goldInlayMat, pillarCount);
-    const pillarRadius = 15.4;
-
-    for (let i = 0; i < pillarCount; i++) {
-      // Span smoothly across left flank -> center north backdrop -> right flank (strictly behind duel stage)
-      const t = i / (pillarCount - 1);
-      const angle = Math.PI * 1.1 + t * Math.PI * 0.8;
-      const px = Math.cos(angle) * pillarRadius;
-      const pz = Math.sin(angle) * pillarRadius - 1.0;
-
-      _mat4.makeTranslation(px, 4.45, pz);
-      pillarInst.setMatrixAt(i, _mat4);
-      _mat4.makeTranslation(px, 7.65, pz);
-      capInst.setMatrixAt(i, _mat4);
-    }
-    pillarInst.instanceMatrix.needsUpdate = true;
-    capInst.instanceMatrix.needsUpdate = true;
-    this.arenaRoot.add(pillarInst, capInst);
-
-    // 5. Overhead Rotating KaibaCorp / Neo-Egyptian Holographic Stadium Halo Ring
+    // 1. Subtle Ground-Perimeter Arena Halo Ring (frames the duel stage cleanly without slicing across the playmat!)
     const haloGroup = new THREE.Group();
-    haloGroup.position.set(0, 7.8, -1.6);
-    const outerHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(9.6, 0.075, 8, 64),
-      new THREE.MeshBasicMaterial({
-        color: theme.secondary,
-        transparent: true,
-        opacity: 0.52,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
-    );
+    haloGroup.position.set(0, -0.32, 0);
+    this.haloOuterMat = new THREE.MeshBasicMaterial({
+      color: pl.haloOuterColor,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const outerHalo = new THREE.Mesh(new THREE.TorusGeometry(8.9, 0.06, 8, 64), this.haloOuterMat);
     outerHalo.rotation.x = Math.PI / 2;
     haloGroup.add(outerHalo);
 
-    const innerHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(8.9, 0.04, 8, 48),
-      new THREE.MeshBasicMaterial({
-        color: theme.accent,
-        transparent: true,
-        opacity: 0.65,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
-    );
+    this.haloInnerMat = new THREE.MeshBasicMaterial({
+      color: pl.haloInnerColor,
+      transparent: true,
+      opacity: 0.44,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const innerHalo = new THREE.Mesh(new THREE.TorusGeometry(8.45, 0.035, 8, 48), this.haloInnerMat);
     innerHalo.rotation.x = Math.PI / 2;
     haloGroup.add(innerHalo);
     this.overheadHaloRing = haloGroup;
     this.arenaRoot.add(haloGroup);
 
-    // 6. Raised Master Duel Obsidian & Gold Bezel Duel Stage Platform
-    const baseMat = new THREE.MeshStandardMaterial({
-      color: 0x161d2e,
-      roughness: 0.34,
-      metalness: 0.76,
+    // 2. Raised Master Duel Stage Platform & Skirt (dynamically re-materialized per universe!)
+    this.platformMat = new THREE.MeshStandardMaterial({
+      color: pl.slabColor,
+      roughness: pl.slabRoughness,
+      metalness: pl.slabMetalness,
     });
-    const platform = new THREE.Mesh(new THREE.BoxGeometry(12.4, 0.44, 9.4), baseMat);
+    const platform = new THREE.Mesh(new THREE.BoxGeometry(12.4, 0.44, 9.4), this.platformMat);
     platform.position.y = -0.21;
     platform.receiveShadow = !this.isSoftwareGl;
     this.arenaRoot.add(platform);
 
-    // Subtle stepped stage skirt underneath platform
-    const platformSkirt = new THREE.Mesh(
-      new THREE.BoxGeometry(13.3, 0.24, 10.3),
-      new THREE.MeshStandardMaterial({ color: 0x0f1524, roughness: 0.55, metalness: 0.5 })
-    );
+    this.platformSkirtMat = new THREE.MeshStandardMaterial({
+      color: pl.skirtColor,
+      roughness: 0.55,
+      metalness: 0.45,
+    });
+    const platformSkirt = new THREE.Mesh(new THREE.BoxGeometry(13.3, 0.24, 10.3), this.platformSkirtMat);
     platformSkirt.position.y = -0.48;
     this.arenaRoot.add(platformSkirt);
 
-    // Engraved Millennium/KaibaCorp Master Duel Playmat Plane
-    const matTex = createMasterDuelMatTexture(theme, maxAniso);
+    // 3. Bespoke Universe Master Duel Playmat Plane
+    const matTex = createUniversePlaymatTexture(cfg, maxAniso);
     const matPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(11.4, 8.6),
       new THREE.MeshStandardMaterial({
         map: matTex,
         color: 0xffffff,
-        roughness: 0.42,
-        metalness: 0.35,
+        roughness: 0.4,
+        metalness: 0.3,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
@@ -1146,115 +1124,28 @@ export class HoloArenaScene {
     this.matMesh = matPlane;
     this.arenaRoot.add(matPlane);
 
-    // Gold/Cyan Bezel Rails around all 4 sides of the Playmat
-    const railMat = new THREE.MeshStandardMaterial({
-      color: theme.accent,
-      emissive: theme.accent,
-      emissiveIntensity: 0.72,
+    // 4. Perimeter Illuminated Bezel Rails around all 4 sides of the Playmat
+    this.railMat = new THREE.MeshStandardMaterial({
+      color: pl.railColor,
+      emissive: pl.railEmissive,
+      emissiveIntensity: pl.railEmissiveIntensity,
       roughness: 0.22,
       metalness: 0.85,
     });
-    const topRail = new THREE.Mesh(new THREE.BoxGeometry(12.5, 0.1, 0.14), railMat);
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(12.5, 0.1, 0.14), this.railMat);
     topRail.position.set(0, 0.05, -4.68);
     this.arenaRoot.add(topRail);
     const botRail = topRail.clone();
     botRail.position.z = 4.68;
     this.arenaRoot.add(botRail);
-    const leftRail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 9.48), railMat);
+    const leftRail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 9.48), this.railMat);
     leftRail.position.set(-6.18, 0.05, 0);
     this.arenaRoot.add(leftRail);
     const rightRail = leftRail.clone();
     rightRail.position.x = 6.18;
     this.arenaRoot.add(rightRail);
 
-    // 7. 4 Monumental Corner Neo-Egyptian Obelisks + Levitating Millennium Pyramids + Fire Braziers + Stadium Sky Beams
-    this.obeliskPyramids = [];
-    this.brazierFlames = [];
-    this.skyBeamMeshes = [];
-    const pylonCoords: [number, number][] = [
-      [-6.85, -5.05],
-      [6.85, -5.05],
-      [-6.85, 5.05],
-      [6.85, 5.05],
-    ];
-    for (const [px, pz] of pylonCoords) {
-      const pylon = new THREE.Group();
-      const plinth = new THREE.Mesh(
-        new THREE.BoxGeometry(1.25, 0.62, 1.25),
-        new THREE.MeshStandardMaterial({ color: 0x1a2030, roughness: 0.6, metalness: 0.45 })
-      );
-      plinth.position.y = 0.31;
-      pylon.add(plinth);
-
-      const obelisk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.24, 0.46, 3.1, 4),
-        new THREE.MeshStandardMaterial({ color: 0x20283d, roughness: 0.34, metalness: 0.76 })
-      );
-      obelisk.rotation.y = Math.PI / 4;
-      obelisk.position.y = 2.05;
-      pylon.add(obelisk);
-
-      // Gold Egyptian collar bands on obelisk
-      const collar = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.12, 0.68), goldInlayMat);
-      collar.position.y = 3.55;
-      pylon.add(collar);
-
-      // Levitating Spinning Golden Millennium Pyramid
-      const pyramid = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.32, 0),
-        new THREE.MeshStandardMaterial({
-          color: 0xfacc15,
-          emissive: 0xd97706,
-          emissiveIntensity: 0.75,
-          roughness: 0.18,
-          metalness: 0.94,
-        })
-      );
-      pyramid.position.y = 4.25;
-      pylon.add(pyramid);
-      this.obeliskPyramids.push(pyramid);
-
-      // Flickering Fire Brazier Flame Core beside back obelisks
-      if (pz < 0) {
-        const flameMat = new THREE.MeshBasicMaterial({
-          color: 0xffa726,
-          transparent: true,
-          opacity: 0.85,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const flame = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.9, 6), flameMat);
-        flame.position.set(px > 0 ? -0.95 : 0.95, 1.25, 0.4);
-        pylon.add(flame);
-        this.brazierFlames.push(flame);
-
-        const bowl = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.42, 0.22, 0.55, 8),
-          new THREE.MeshStandardMaterial({ color: 0x2a241f, roughness: 0.5, metalness: 0.7 })
-        );
-        bowl.position.set(px > 0 ? -0.95 : 0.95, 0.68, 0.4);
-        pylon.add(bowl);
-
-        // Vertical KaibaCorp Stadium Sky-Projector Light Beam
-        const beamMat = new THREE.MeshBasicMaterial({
-          color: theme.secondary,
-          transparent: true,
-          opacity: 0.14,
-          side: THREE.DoubleSide,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const skyBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.16, 15, 10, 1, true), beamMat);
-        skyBeam.position.y = 11.4;
-        pylon.add(skyBeam);
-        this.skyBeamMeshes.push(skyBeam);
-      }
-
-      pylon.position.set(px, -0.45, pz);
-      this.arenaRoot.add(pylon);
-    }
-
-    // Physical 3D Card Stacks (Deck, Extra Deck, Graveyard) on the Playmat wings!
+    // 5. Physical 3D Card Stacks (Deck, Extra Deck, Graveyard) on the Playmat wings
     const makeStack = (x: number, z: number, color: number, isBack = true) => {
       const sideMat = new THREE.MeshStandardMaterial({ color: 0xd6cfc2, roughness: 0.65 });
       const topMat = isBack
@@ -1273,17 +1164,15 @@ export class HoloArenaScene {
       return mesh;
     };
 
-    // Player wings: Deck (bottom-right), GY (mid-right), Extra (bottom-left)
     this.stackMeshes.pDeck = makeStack(4.65, 3.18, 0xeab308, true);
     this.stackMeshes.pGy = makeStack(4.65, 1.62, 0x64748b, false);
     this.stackMeshes.pExtra = makeStack(-4.65, 3.18, 0x9333ea, true);
 
-    // Opponent wings: Deck (top-left), GY (mid-left), Extra (top-right)
     this.stackMeshes.oDeck = makeStack(-4.65, -3.18, 0xeab308, true);
     this.stackMeshes.oGy = makeStack(-4.65, -1.62, 0x64748b, false);
     this.stackMeshes.oExtra = makeStack(4.65, -3.18, 0x9333ea, true);
 
-    // 8. Reactive <2000 LP Volcanic Magma / Energy Fissures embedded in the Colosseum Floor & Platform Edges
+    // 6. Reactive <2000 LP Volcanic Magma / Energy Fissures around the Stage
     this.criticalCrackGroup = new THREE.Group();
     this.criticalCrackMats = [];
     this.criticalCrackGroup.visible = false;
@@ -1315,7 +1204,6 @@ export class HoloArenaScene {
       this.criticalCrackGroup.add(fissure);
     }
 
-    // Glowing critical perimeter ring around the stage when LP < 2000
     const critRingMat = new THREE.MeshBasicMaterial({
       color: 0xfb923c,
       transparent: true,
@@ -1331,232 +1219,88 @@ export class HoloArenaScene {
     this.criticalCrackGroup.add(critRing);
     this.arenaRoot.add(this.criticalCrackGroup);
 
-    // 9. Multi-Universe 3D Environmental Architecture Group
+    // 7. Complete Swappable 360° Universe World (Sky Dome + Terrain + Corner Monuments + Landmarks + Ambient Particles)
     this.arenaRoot.add(this.universeDecorGroup);
-    this.rebuildUniverseDecor(this.currentSkin, theme);
+    this.rebuildFullUniverseWorld(this.currentSkin);
   }
 
-  private rebuildUniverseDecor(
-    skin: ArenaSkinId,
-    theme: { accent: number; secondary: number; rim: number }
-  ): void {
+  private rebuildFullUniverseWorld(skin: ArenaSkinId): void {
+    const cfg = getArenaUniverseConfig(skin);
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    // Update sky background, volumetric fog & exposure
+    this.scene.background = new THREE.Color(cfg.sky.bgHex);
+    this.scene.fog = new THREE.FogExp2(cfg.sky.fogHex, cfg.sky.fogDensity);
+    this.renderer.toneMappingExposure = cfg.lighting.exposure;
+
+    // Update full lighting rig (hemisphere, key directional, core, twin rim lights)
+    const lt = cfg.lighting;
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(lt.hemiSky);
+      this.hemiLight.groundColor.setHex(lt.hemiGround);
+      this.hemiLight.intensity = lt.hemiIntensity;
+    }
+    if (this.keyLight) {
+      this.keyLight.color.setHex(lt.keyColor);
+      this.keyLight.intensity = lt.keyIntensity;
+      this.keyLight.position.set(lt.keyPos[0], lt.keyPos[1], lt.keyPos[2]);
+    }
+    if (this.warmCoreLight) {
+      this.warmCoreLight.color.setHex(lt.coreColor);
+      this.warmCoreLight.intensity = lt.coreIntensity;
+    }
+    if (this.rimLight1 && this.rimLight2) {
+      this.rimLight1.color.setHex(this.isCriticalLpArena ? 0xf43f5e : lt.rim1Color);
+      this.rimLight1.intensity = lt.rim1Intensity;
+      this.rimLight2.color.setHex(this.isCriticalLpArena ? 0xfb923c : lt.rim2Color);
+      this.rimLight2.intensity = lt.rim2Intensity;
+    }
+
+    // Update duel platform slab, skirt, bezel rails & overhead halo colors/materials
+    const pl = cfg.platform;
+    if (this.platformMat) {
+      this.platformMat.color.setHex(pl.slabColor);
+      this.platformMat.roughness = pl.slabRoughness;
+      this.platformMat.metalness = pl.slabMetalness;
+      this.platformMat.needsUpdate = true;
+    }
+    if (this.platformSkirtMat) {
+      this.platformSkirtMat.color.setHex(pl.skirtColor);
+      this.platformSkirtMat.needsUpdate = true;
+    }
+    if (this.railMat) {
+      this.railMat.color.setHex(pl.railColor);
+      this.railMat.emissive.setHex(pl.railEmissive);
+      this.railMat.emissiveIntensity = pl.railEmissiveIntensity;
+      this.railMat.needsUpdate = true;
+    }
+    if (this.haloOuterMat) {
+      this.haloOuterMat.color.setHex(pl.haloOuterColor);
+    }
+    if (this.haloInnerMat) {
+      this.haloInnerMat.color.setHex(pl.haloInnerColor);
+    }
+
+    // Swap bespoke Master Duel playmat procedural texture
+    if (this.matMesh) {
+      const mat = this.matMesh.material as THREE.MeshStandardMaterial;
+      const oldMap = mat.map;
+      mat.map = createUniversePlaymatTexture(cfg, maxAniso);
+      mat.needsUpdate = true;
+      oldMap?.dispose();
+    }
+
+    // Dispose previous universe 3D world completely and mount the new complete 3D world
+    if (this.universeWorldHandles) {
+      this.universeDecorGroup.remove(this.universeWorldHandles.root);
+      disposeUniverseWorld(this.universeWorldHandles);
+      this.universeWorldHandles = null;
+    }
     while (this.universeDecorGroup.children.length > 0) {
-      const child = this.universeDecorGroup.children[0];
-      this.universeDecorGroup.remove(child);
+      this.universeDecorGroup.remove(this.universeDecorGroup.children[0]);
     }
-
-    if (skin === 'pharaoh_sanctuary' || skin === 'millennium_gold') {
-      // Universe 1: Sanctuaire Égyptien Millénaire — Step Pyramids, Solar Obelisks & Floating Millennium Eye
-      const sandstoneMat = new THREE.MeshStandardMaterial({
-        color: 0xc28e38,
-        roughness: 0.45,
-        metalness: 0.35,
-      });
-      const goldTrimMat = new THREE.MeshStandardMaterial({
-        color: 0xfacc15,
-        emissive: 0xd97706,
-        emissiveIntensity: 0.55,
-        metalness: 0.85,
-        roughness: 0.2,
-      });
-      for (const [px, pz, scale] of [
-        [-19, -24, 1.35],
-        [19, -24, 1.35],
-        [0, -30, 1.85],
-      ] as const) {
-        const pyr = new THREE.Mesh(new THREE.ConeGeometry(5.2 * scale, 6.8 * scale, 4), sandstoneMat);
-        pyr.rotation.y = Math.PI / 4;
-        pyr.position.set(px, 2.2 * scale, pz);
-        this.universeDecorGroup.add(pyr);
-
-        const cap = new THREE.Mesh(new THREE.ConeGeometry(1.4 * scale, 1.9 * scale, 4), goldTrimMat);
-        cap.rotation.y = Math.PI / 4;
-        cap.position.set(px, 5.1 * scale, pz);
-        this.universeDecorGroup.add(cap);
-      }
-
-      // Levitating Solar Disk behind opponent
-      const sunRing = new THREE.Mesh(
-        new THREE.TorusGeometry(4.2, 0.24, 12, 36),
-        goldTrimMat
-      );
-      sunRing.position.set(0, 8.8, -19.5);
-      this.universeDecorGroup.add(sunRing);
-    } else if (skin === 'kaibacorp_cyan') {
-      // Universe 2: Toit de la Tour KaibaCorp — Neon Skyscrapers, Holographic Ring & Helipad Beams
-      const towerMat = new THREE.MeshStandardMaterial({
-        color: 0x09192e,
-        roughness: 0.25,
-        metalness: 0.85,
-      });
-      const neonCyanMat = new THREE.MeshBasicMaterial({
-        color: 0x22d3ee,
-        transparent: true,
-        opacity: 0.82,
-      });
-      const skyscraperCoords: Array<[number, number, number, number]> = [
-        [-21, -20, 3.6, 18],
-        [-14, -25, 4.2, 23],
-        [14, -25, 4.2, 23],
-        [21, -20, 3.6, 18],
-        [-24, -8, 3.2, 15],
-        [24, -8, 3.2, 15],
-      ];
-      for (const [sx, sz, w, h] of skyscraperCoords) {
-        const bld = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), towerMat);
-        bld.position.set(sx, h / 2 - 4, sz);
-        this.universeDecorGroup.add(bld);
-
-        const strip = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.35, w + 0.12), neonCyanMat);
-        strip.position.set(sx, h - 4.4, sz);
-        this.universeDecorGroup.add(strip);
-      }
-
-      const holoOrbit = new THREE.Mesh(
-        new THREE.TorusGeometry(13.5, 0.14, 10, 48),
-        neonCyanMat
-      );
-      holoOrbit.rotation.x = Math.PI / 2;
-      holoOrbit.position.y = 4.2;
-      this.universeDecorGroup.add(holoOrbit);
-    } else if (skin === 'shadow_realm_void') {
-      // Universe 3: Royaume des Ombres — Floating Basalt Islands, Chains & Dimensional Vortex Portal
-      const islandMat = new THREE.MeshStandardMaterial({
-        color: 0x1e0b36,
-        roughness: 0.7,
-        metalness: 0.25,
-      });
-      const portalMat = new THREE.MeshBasicMaterial({
-        color: 0xc084fc,
-        transparent: true,
-        opacity: 0.75,
-        side: THREE.DoubleSide,
-      });
-      const islands: Array<[number, number, number, number]> = [
-        [-15, 3.2, -14, 2.6],
-        [15, 3.6, -14, 2.8],
-        [-18, 1.8, 4, 2.1],
-        [18, 2.1, 4, 2.2],
-        [0, 5.2, -22, 3.8],
-      ];
-      for (const [ix, iy, iz, rad] of islands) {
-        const rock = new THREE.Mesh(new THREE.ConeGeometry(rad, rad * 1.6, 6), islandMat);
-        rock.rotation.x = Math.PI;
-        rock.position.set(ix, iy, iz);
-        this.universeDecorGroup.add(rock);
-      }
-
-      const vortexOuter = new THREE.Mesh(new THREE.RingGeometry(3.6, 5.4, 36), portalMat);
-      vortexOuter.position.set(0, 7.8, -19.5);
-      this.universeDecorGroup.add(vortexOuter);
-    } else if (skin === 'battle_city_crimson') {
-      // Universe 4: Sanctuaire Draconique Volcanique — Obsidian Fangs & Incandescent Lava Rings
-      const obsidianMat = new THREE.MeshStandardMaterial({
-        color: 0x1f090d,
-        roughness: 0.45,
-        metalness: 0.55,
-      });
-      const magmaMat = new THREE.MeshBasicMaterial({
-        color: 0xf43f5e,
-        transparent: true,
-        opacity: 0.85,
-      });
-      for (let i = 0; i < 8; i++) {
-        const angle = (i / 8) * Math.PI * 2;
-        const r = 16.5;
-        const fang = new THREE.Mesh(new THREE.ConeGeometry(1.6, 7.5, 5), obsidianMat);
-        fang.position.set(Math.cos(angle) * r, 2.4, Math.sin(angle) * r - 2);
-        fang.rotation.z = (Math.cos(angle) * -0.22);
-        this.universeDecorGroup.add(fang);
-      }
-      const lavaPool = new THREE.Mesh(new THREE.RingGeometry(10.5, 13.8, 40), magmaMat);
-      lavaPool.rotation.x = -Math.PI / 2;
-      lavaPool.position.y = -1.45;
-      this.universeDecorGroup.add(lavaPool);
-    } else if (skin === 'cyber_dome') {
-      // Universe 5: Citadelle Spatiale Cyber-Numérique — Hexagonal Data Gateways & Orbital Rings
-      const cyberMat = new THREE.MeshBasicMaterial({
-        color: 0x10b981,
-        transparent: true,
-        opacity: 0.72,
-        wireframe: true,
-      });
-      const coreGate = new THREE.Mesh(new THREE.TorusGeometry(6.2, 0.28, 8, 6), cyberMat);
-      coreGate.position.set(0, 6.4, -18.5);
-      this.universeDecorGroup.add(coreGate);
-
-      const orbitalRing = new THREE.Mesh(new THREE.TorusGeometry(15.2, 0.16, 8, 48), cyberMat);
-      orbitalRing.rotation.x = Math.PI / 2.3;
-      orbitalRing.position.y = 2.5;
-      this.universeDecorGroup.add(orbitalRing);
-    } else if (skin === 'nordic_frost') {
-      // Universe 6: Temple de Glace Nordique — Crystalline Ice Spires & Boreal Aurora Ribbon
-      const crystalMat = new THREE.MeshStandardMaterial({
-        color: 0x7dd3fc,
-        emissive: 0x0284c7,
-        emissiveIntensity: 0.65,
-        roughness: 0.15,
-        metalness: 0.75,
-        transparent: true,
-        opacity: 0.88,
-      });
-      const auroraMat = new THREE.MeshBasicMaterial({
-        color: 0x2dd4bf,
-        transparent: true,
-        opacity: 0.35,
-        side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-      });
-      const spireCoords: Array<[number, number, number]> = [
-        [-15, -14, 7.5],
-        [-11, -18, 9.2],
-        [11, -18, 9.2],
-        [15, -14, 7.5],
-        [-17, 2, 6.0],
-        [17, 2, 6.0],
-      ];
-      for (const [cx, cz, h] of spireCoords) {
-        const crystal = new THREE.Mesh(new THREE.ConeGeometry(1.45, h, 6), crystalMat);
-        crystal.position.set(cx, h / 2 - 1.2, cz);
-        this.universeDecorGroup.add(crystal);
-      }
-
-      const auroraArch = new THREE.Mesh(
-        new THREE.CylinderGeometry(18, 18, 4.5, 32, 1, true, Math.PI * 0.65, Math.PI * 0.7),
-        auroraMat
-      );
-      auroraArch.position.set(0, 9.2, -4);
-      this.universeDecorGroup.add(auroraArch);
-    }
-
-    // Shared Universe Perimeter Energy Ring & Twin Accent Beacons (Element 5)
-    const energyRingMat = new THREE.MeshBasicMaterial({
-      color: theme.accent,
-      transparent: true,
-      opacity: 0.38,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const outerHaloRing = new THREE.Mesh(
-      new THREE.TorusGeometry(11.8, 0.08, 8, 64),
-      energyRingMat
-    );
-    outerHaloRing.rotation.x = Math.PI / 2;
-    outerHaloRing.position.y = 0.08;
-    this.universeDecorGroup.add(outerHaloRing);
-
-    const beaconMat = new THREE.MeshBasicMaterial({
-      color: theme.secondary,
-      transparent: true,
-      opacity: 0.45,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    for (const bx of [-10.8, 10.8]) {
-      const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.65, 0), beaconMat);
-      beacon.position.set(bx, 3.4, -8.5);
-      this.universeDecorGroup.add(beacon);
-    }
+    this.universeWorldHandles = buildCompleteUniverseWorld(skin, maxAniso);
+    this.universeDecorGroup.add(this.universeWorldHandles.root);
   }
 
   private getMonsterZoneWorldPosition(
@@ -1936,6 +1680,7 @@ export class HoloArenaScene {
         // Fallback silently to cardBackTex if offline
       });
       tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
       this.cardTextures.set(url, tex);
     }
     return tex;
@@ -1969,11 +1714,25 @@ export class HoloArenaScene {
         new THREE.MeshStandardMaterial({ color: 0xd4a437 }),
       ]
     );
-    flatCard.position.y = 0.02;
+    flatCard.position.y = 0.025;
     if (slot.position === 'DEF') {
       flatCard.rotation.y = Math.PI / 2;
     }
     group.add(flatCard);
+
+    // 1b. Grounded Radial Contact Shadow Disc beneath the hologram pedestal (clear figure-ground anchoring)
+    const shadowDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(0.94, 24),
+      new THREE.MeshBasicMaterial({
+        map: this.contactShadowTex,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+      })
+    );
+    shadowDisc.rotation.x = -Math.PI / 2;
+    shadowDisc.position.y = 0.036;
+    group.add(shadowDisc);
 
     // 2. Emitter Beam Cone & Rotating Holographic Rings (restrained opacity so sculpted PBR body stays crisp!)
     const coneMat = new THREE.MeshBasicMaterial({
@@ -2607,6 +2366,63 @@ export class HoloArenaScene {
     this.spawnMagicCircle(pos, '#facc15', 3.4, 1.55);
   }
 
+  /** Golden Millennium Pyramid Destiny Surge (Cœur des Cartes / Surcharge Solid-Vision) */
+  private spawnMillenniumSurge(owner: 'player' | 'opponent'): void {
+    const pos = new THREE.Vector3(0, 0.1, owner === 'player' ? 1.62 : -1.62);
+    this.spawnDivinePillar(pos, '#facc15');
+    this.spawnEnergyWave(pos, '#fde047', true);
+    this.spawnEnergyWave(pos, '#22d3ee', true);
+    this.spawnLightningArc(new THREE.Vector3(-2.4, 7.2, pos.z), pos, '#fef08a');
+    this.spawnLightningArc(new THREE.Vector3(2.4, 7.2, pos.z), pos, '#facc15');
+    this.spawnChainSpiralRings(pos, '#facc15');
+    this.spawnParticleBurst(pos, 46);
+    if (this.cinematicEnabled && !this.reducedMotion) {
+      this.cinematicFocus.set(pos.x, 1.5, pos.z);
+      this.cinematicTimer = 1.35;
+      this.fovPunch = -4.0;
+    }
+    this.trauma = Math.min(1, this.trauma + 0.65);
+  }
+
+  /** Counter-Rotating 3D Holographic Chain Link Spiral Rings for Traps & Chains */
+  private spawnChainSpiralRings(pos: THREE.Vector3, colorHex = '#ec4899'): void {
+    const group = new THREE.Group();
+    const materials: THREE.Material[] = [];
+    for (let i = 0; i < 2; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(i === 0 ? colorHex : '#fde047'),
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      materials.push(mat);
+      const torus = new THREE.Mesh(
+        new THREE.TorusGeometry(1.15 + i * 0.45, 0.048, 8, 36),
+        mat
+      );
+      torus.rotation.x = Math.PI / 2 + (i === 0 ? 0.25 : -0.25);
+      torus.position.y = 0.65 + i * 0.42;
+      group.add(torus);
+    }
+    group.position.set(pos.x, 0.2, pos.z);
+    group.scale.setScalar(0.5);
+    this.fxRoot.add(group);
+    this.activeVfx.push({
+      object: group,
+      materials,
+      kind: 'divine',
+      life: 1.25,
+      maxLife: 1.25,
+      baseScale: 0.55,
+      targetScale: 1.45,
+      startY: 0.2,
+      endY: 1.35,
+      spinSpeed: 3.4,
+      billboard: false,
+    });
+  }
+
   private spawnParticleBurst(origin: THREE.Vector3, count: number): void {
     let spawned = 0;
     for (let i = 0; i < this.PARTICLE_COUNT && spawned < count; i++) {
@@ -2628,23 +2444,10 @@ export class HoloArenaScene {
   public syncDuelState(state: DuelState): void {
     if (this.disposed) return;
 
-    // 1. Update arena theme if changed
+    // 1. Update complete 3D arena universe if changed (sky, fog, lighting, terrain, platform, rails, playmat, corner monuments, 360° landmarks, particles)
     if (state.arenaSkin !== this.currentSkin) {
       this.currentSkin = state.arenaSkin;
-      const theme = ARENA_THEMES[state.arenaSkin] ?? ARENA_THEMES.millennium_gold;
-      this.scene.background = new THREE.Color(theme.bg);
-      this.scene.fog = new THREE.FogExp2(theme.bg, 0.0115);
-      this.rebuildUniverseDecor(state.arenaSkin, theme);
-      if (this.matMesh) {
-        const mat = this.matMesh.material as THREE.MeshStandardMaterial;
-        const oldMap = mat.map;
-        mat.map = createMasterDuelMatTexture(
-          theme,
-          this.renderer.capabilities.getMaxAnisotropy()
-        );
-        mat.needsUpdate = true;
-        oldMap?.dispose();
-      }
+      this.rebuildFullUniverseWorld(state.arenaSkin);
     }
 
     // 1b. Reactive <2000 LP Arena Destruction & Storm state
@@ -2653,10 +2456,10 @@ export class HoloArenaScene {
     if (nextCrit !== this.isCriticalLpArena) {
       this.isCriticalLpArena = nextCrit;
       this.criticalCrackGroup.visible = nextCrit;
-      const theme = ARENA_THEMES[this.currentSkin];
+      const uniCfg = getArenaUniverseConfig(this.currentSkin);
       if (this.rimLight1 && this.rimLight2) {
-        this.rimLight1.color.setHex(nextCrit ? 0xf43f5e : theme.rim);
-        this.rimLight2.color.setHex(nextCrit ? 0xfb923c : theme.secondary);
+        this.rimLight1.color.setHex(nextCrit ? 0xf43f5e : uniCfg.lighting.rim1Color);
+        this.rimLight2.color.setHex(nextCrit ? 0xfb923c : uniCfg.lighting.rim2Color);
       }
     }
 
@@ -2927,8 +2730,10 @@ export class HoloArenaScene {
           }
         }
 
-        // Layer Fighting-Game Impact VFX + Lore-Accurate 3D Signature Attack Projectile!
+        // Layer Fighting-Game Impact VFX + Midpoint Clash Shockwave + Lore-Accurate 3D Signature Attack Projectile!
+        const midpoint = from.clone().lerp(to, 0.5);
         this.spawnHitSparks(to, cardColor, isCritical);
+        this.spawnHitSparks(midpoint, '#fef08a', false);
         this.spawnEnergyWave(to, cardColor, isCritical);
 
         const attackBlueprint =
@@ -2959,6 +2764,8 @@ export class HoloArenaScene {
         this.spawnGlassShatter(pos, cardColor);
         this.spawnHitSparks(pos, '#fef08a', true);
         this.trauma = Math.min(1, this.trauma + 0.52);
+      } else if (ev.type === 'MILLENNIUM_POWER') {
+        this.spawnMillenniumSurge(ev.owner);
       } else if (ev.type === 'GOD_SUMMON' || ev.type === 'EXODIA') {
         const focus =
           ev.zoneIndex !== undefined
@@ -2994,6 +2801,7 @@ export class HoloArenaScene {
       } else if (
         ev.type === 'SPELL' ||
         ev.type === 'TRAP' ||
+        ev.type === 'CHAIN' ||
         ev.type === 'FUSION' ||
         ev.type === 'RITUAL' ||
         ev.type === 'SYNCHRO' ||
@@ -3005,9 +2813,16 @@ export class HoloArenaScene {
             ? this.getMonsterZoneWorldPosition(ev.owner, ev.zoneIndex)
             : new THREE.Vector3(0, 0.08, ev.owner === 'player' ? 1.6 : -1.6);
         const circleColor =
-          ev.type === 'TRAP' ? '#ec4899' : ev.type === 'SPELL' ? '#2dd4bf' : cardColor;
+          ev.type === 'TRAP' || ev.type === 'CHAIN'
+            ? '#ec4899'
+            : ev.type === 'SPELL'
+              ? '#2dd4bf'
+              : cardColor;
         this.spawnMagicCircle(center, circleColor, 2.9, 1.2);
         this.spawnEnergyWave(center, circleColor, false);
+        if (ev.type === 'TRAP' || ev.type === 'CHAIN') {
+          this.spawnChainSpiralRings(center, circleColor);
+        }
         this.spawnParticleBurst(center, 24);
       }
     }
@@ -3047,9 +2862,9 @@ export class HoloArenaScene {
       this.baseCamTarget.set(0, 0.6, 0.2);
     } else {
       // Standard widescreen desktop framing
-      this.baseFov = 40;
-      this.baseCamPos.set(0, 6.7, 10.6);
-      this.baseCamTarget.set(0, 0.72, 0.1);
+      this.baseFov = 42;
+      this.baseCamPos.set(0, 5.85, 11.15);
+      this.baseCamTarget.set(0, 1.05, -0.45);
     }
   }
 
@@ -3063,6 +2878,15 @@ export class HoloArenaScene {
     this.camera.fov = this.baseFov + this.fovPunch;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    if (this.composer) {
+      this.composer.setSize(width, height);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(
+        Math.max(160, Math.floor(width / 2)),
+        Math.max(120, Math.floor(height / 2))
+      );
+    }
   }
 
   private afterDraw(cb: () => void): void {
@@ -3089,8 +2913,24 @@ export class HoloArenaScene {
     this.frameId = window.setTimeout(poll, 6);
   }
 
+  private renderFrame(): void {
+    if (this.contextLost) return;
+    if (this.composer && !this.isSoftwareGl) {
+      if (this.bloomPass) {
+        this.bloomPass.strength = 0.38 + this.trauma * 0.52;
+      }
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
   private tick = (): void => {
     if (this.disposed) return;
+    if (this.contextLost) {
+      this.frameId = window.setTimeout(this.tick, 180);
+      return;
+    }
 
     const now = performance.now();
     const rawDt = (now - this.lastNow) / 1000;
@@ -3100,7 +2940,7 @@ export class HoloArenaScene {
     // 50ms micro-hitstop freeze frame on critical damage
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame();
       if (this.isSoftwareGl) this.afterDraw(this.tick);
       else this.frameId = requestAnimationFrame(this.tick);
       return;
@@ -3114,18 +2954,9 @@ export class HoloArenaScene {
     this.elapsed += simDt;
     const elapsed = this.elapsed;
 
-    // 0. Animate Egyptian Colosseum Architecture (Levitating Pyramids, Braziers, Stadium Halo)
+    // 0. Animate Active 3D Universe World (Monuments, Portals, Aurora, Searchlights, Particles, Halo)
     if (!this.reducedMotion) {
-      for (let i = 0; i < this.obeliskPyramids.length; i++) {
-        const pyr = this.obeliskPyramids[i];
-        pyr.rotation.y += simDt * 1.35;
-        pyr.position.y = 4.25 + Math.sin(elapsed * 2.1 + i * 1.4) * 0.14;
-      }
-      for (let i = 0; i < this.brazierFlames.length; i++) {
-        const f = this.brazierFlames[i];
-        const flicker = 0.88 + Math.sin(elapsed * 16 + i * 3.1) * 0.16;
-        f.scale.set(0.92 + Math.sin(elapsed * 12 + i) * 0.08, flicker, 0.92);
-      }
+      animateUniverseWorld(this.universeWorldHandles, elapsed, simDt);
       if (this.overheadHaloRing) {
         this.overheadHaloRing.rotation.y += simDt * 0.22;
       }
@@ -3204,6 +3035,12 @@ export class HoloArenaScene {
       }
 
       const isRecoiling = holo.combatAnim?.mode === 'RECOIL';
+      const hitFlashAmount =
+        isRecoiling && holo.combatAnim
+          ? Math.max(0, 1 - holo.combatAnim.elapsed / Math.max(0.08, holo.combatAnim.duration * 0.45))
+          : holo.guardImpactTimer > 0
+            ? Math.min(1, holo.guardImpactTimer * 3.2)
+            : 0;
       const glitchAmount = Math.max(
         holo.isGlitched ? 0.55 : 0,
         isRecoiling ? 0.85 : 0,
@@ -3212,6 +3049,9 @@ export class HoloArenaScene {
       for (const mat of holo.holoMaterials) {
         mat.uniforms.uTime.value = elapsed;
         mat.uniforms.uGlitch.value = glitchAmount;
+        if (mat.uniforms.uHitFlash) {
+          mat.uniforms.uHitFlash.value = hitFlashAmount;
+        }
       }
       if (holo.sculptParts) {
         holo.sculptParts.uniforms.uHoloTime.value = elapsed;
@@ -3378,10 +3218,13 @@ export class HoloArenaScene {
       }
     }
 
-    // 2. Animate holographic companion
+    // 2. Animate composite holographic companion + shader uniforms
     if (this.currentCompanion !== 'none' && !this.reducedMotion) {
       this.companionGroup.position.y = 0.18 + Math.sin(elapsed * 2.8) * 0.14;
       this.companionGroup.rotation.y = elapsed * 0.9;
+      for (const cMat of this.companionMaterials) {
+        cMat.uniforms.uTime.value = elapsed;
+      }
     }
 
     // 3. Animate attack beams
@@ -3692,7 +3535,27 @@ export class HoloArenaScene {
       this.camera.updateProjectionMatrix();
     }
 
-    this.renderer.render(this.scene, this.camera);
+    // 4c. Animate Live 3D Battle Phase Targeting Arc & Reticle
+    if (this.targetArcActive && this.targetArcGroup.visible) {
+      const pulse = 0.88 + 0.16 * Math.sin(elapsed * 8.5);
+      this.targetReticleRing.scale.setScalar(pulse);
+      this.targetReticleRing.rotation.z = elapsed * 2.2;
+      this.targetReticleInner.rotation.z = -elapsed * 3.4;
+      const travelT = (elapsed * 1.65) % 1;
+      const bx =
+        this.targetArcOrigin.x + (this.targetArcEnd.x - this.targetArcOrigin.x) * travelT;
+      const bz =
+        this.targetArcOrigin.z + (this.targetArcEnd.z - this.targetArcOrigin.z) * travelT;
+      const by =
+        this.targetArcOrigin.y +
+        (this.targetArcEnd.y - this.targetArcOrigin.y) * travelT +
+        Math.sin(travelT * Math.PI) * 1.45;
+      this.targetEnergyBead.position.set(bx, by, bz);
+      this.targetEnergyBead.rotation.y = elapsed * 6;
+      this.targetEnergyBead.rotation.x = elapsed * 4;
+    }
+
+    this.renderFrame();
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -3705,6 +3568,8 @@ export class HoloArenaScene {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     for (const key of Array.from(this.holograms.keys())) {
       this.removeHologram(key);
@@ -3715,6 +3580,16 @@ export class HoloArenaScene {
     this.dyingHolograms = [];
     this.dragRoot.traverse((child) => {
       if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+        child.geometry.dispose();
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => m.dispose());
+        } else {
+          child.material.dispose();
+        }
+      }
+    });
+    this.targetArcGroup.traverse((child) => {
+      if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
         child.geometry.dispose();
         if (Array.isArray(child.material)) {
           child.material.forEach((m) => m.dispose());
@@ -3738,11 +3613,18 @@ export class HoloArenaScene {
     this.cardTextures.clear();
     Object.values(this.vfxTextures).forEach((tex) => tex.dispose());
     this.cardBackTex.dispose();
+    this.contactShadowTex.dispose();
+
+    if (this.universeWorldHandles) {
+      disposeUniverseWorld(this.universeWorldHandles);
+      this.universeWorldHandles = null;
+    }
 
     this.particleMesh.geometry.dispose();
     (this.particleMesh.material as THREE.Material).dispose();
     this.glassShardMesh.geometry.dispose();
     (this.glassShardMesh.material as THREE.Material).dispose();
+    this.composer?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

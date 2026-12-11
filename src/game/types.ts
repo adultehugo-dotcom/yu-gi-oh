@@ -179,7 +179,12 @@ export interface DuelPlayerState {
   banished: CardInstance[];
   normalSummonUsed: boolean;
   swordsTurnsRemaining: number; // Épées de Révélation de la Lumière
+  millenniumGauge: number; // 0..100 Pouvoir du Millénaire / Cœur des Cartes
+  millenniumUsedThisTurn?: boolean;
+  overdriveTurnsRemaining?: number; // Surcharge Solid-Vision (Perforation + Aura dorée)
 }
+
+export type MillenniumPowerId = 'DESTINY_DRAW' | 'SOLID_VISION_OVERDRIVE';
 
 export interface HoloEvent {
   id: string;
@@ -199,7 +204,8 @@ export interface HoloEvent {
     | 'DESTROY'
     | 'DAMAGE'
     | 'DIRECT_ATTACK'
-    | 'HEAL';
+    | 'HEAL'
+    | 'MILLENNIUM_POWER';
   owner: 'player' | 'opponent';
   cardId?: string;
   targetCardId?: string;
@@ -262,6 +268,8 @@ export interface DuelMatchStats {
   totalDamageDealt: number;
   tributesUsed: number;
   resonanceTriggered: boolean;
+  millenniumPowersUsed?: number;
+  godsSummoned?: number;
 }
 
 export type SpecialDuelRule = 'NONE' | 'DOUBLE_DRAW' | 'MAGNETIC_FIELD';
@@ -279,8 +287,9 @@ export interface DuelState {
   logs: DuelLogEntry[];
   lastHoloEvent: HoloEvent | null;
   pendingChain: PendingChainPrompt | null;
-  mode: 'QUICK' | 'STORY' | 'MULTIPLAYER' | 'DRAFT' | 'TOURNAMENT' | 'PUZZLE';
+  mode: 'QUICK' | 'STORY' | 'MULTIPLAYER' | 'DRAFT' | 'TOURNAMENT' | 'PUZZLE' | 'GAUNTLET';
   storyNodeId?: string;
+  gauntletFloor?: number;
   puzzleId?: string;
   puzzleTitle?: string;
   puzzleMaxTurn?: number;
@@ -375,6 +384,15 @@ export interface PlayerProfile {
   seasonPassTier: number;
   seasonPassXp: number;
   devGrantApplied?: boolean;
+  winStreak?: number;
+  bestWinStreak?: number;
+  bestGauntletFloor?: number;
+  millenniumPowersUsed?: number;
+  godsSummoned?: number;
+  exodiaWins?: number;
+  packsOpened?: number;
+  achievementsUnlocked?: string[];
+  achievementsClaimed?: string[];
 }
 
 export interface StoryDuelistNode {

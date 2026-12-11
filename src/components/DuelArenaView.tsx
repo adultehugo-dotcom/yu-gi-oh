@@ -30,7 +30,10 @@ import {
 import { ALL_CARDS, getCard } from '../game/cardDatabase';
 import { runAiStep } from '../game/aiBot';
 import {
+  activateMillenniumPower,
   advancePhase,
+  analyzeDuelTactics,
+  canActivateMillenniumPower,
   canNormalSummonCard,
   computeBattlePreview,
   declareAttack,
@@ -55,6 +58,7 @@ import {
   type EpicCombatTrackId,
 } from '../game/combatAudioLogic';
 import { ALL_UNIVERSE_ARENAS, ARENA_UNIVERSE_LABELS } from '../game/economy';
+import { getArenaUniverseConfig } from '../game/arenaUniverses3D';
 import { soundEngine } from '../game/soundEngine';
 import {
   ArenaSkinId,
@@ -62,10 +66,12 @@ import {
   CompanionId,
   DuelPhase,
   DuelState,
+  MillenniumPowerId,
   SleeveSkinId,
   UserSettings,
 } from '../game/types';
 import {
+  ArenaCameraPreset,
   BoardDropKind,
   BoardDropZone,
   HoloArenaScene,
@@ -237,6 +243,19 @@ export function DuelArenaView({
     zoneIndex: number;
   } | null>(null);
 
+  // Camera Presets, Destiny Draw Picker, and Interactive Tribute Selector
+  const [cameraPreset, setCameraPreset] = useState<ArenaCameraPreset>('TACTICAL');
+  const [showDestinyDrawModal, setShowDestinyDrawModal] = useState(false);
+  const [pendingTributeSummon, setPendingTributeSummon] = useState<{
+    instanceId: string;
+    cardId: string;
+    position: 'ATK' | 'DEF';
+    faceDown: boolean;
+    requiredTributes: number;
+    preferredZoneIndex?: number;
+    selectedSlots: number[];
+  } | null>(null);
+
   // Drag & Drop states
   const [dragHand, setDragHand] = useState<DragHandState | null>(null);
   const [dragAttack, setDragAttack] = useState<DragAttackState | null>(null);
@@ -381,6 +400,11 @@ export function DuelArenaView({
       soundEngine.startMenuMusic();
     };
   }, []);
+
+  // Sync live 6-arena stereo convolution reverb acoustics with active 3D arena universe
+  useEffect(() => {
+    soundEngine.setArenaAcoustics(duel.arenaSkin);
+  }, [duel.arenaSkin]);
 
   useEffect(() => {
     if (duel.winner) {
@@ -696,7 +720,11 @@ export function DuelArenaView({
     ) {
       const card = ev.cardId ? getCard(ev.cardId) : undefined;
       const lvl = card?.level ?? card?.rank ?? 4;
-      soundEngine.playHoloSummon(lvl, ev.type !== 'SUMMON', ev.zoneIndex);
+      if (ev.type === 'SUMMON') {
+        soundEngine.playHoloSummon(lvl, false, ev.zoneIndex);
+      } else {
+        soundEngine.playExtraDeckSummon(ev.type, ev.zoneIndex);
+      }
       if (card) {
         const bp = getHoloSculptBlueprint(card);
         soundEngine.playMonsterRoar(bp.roarProfile, ev.zoneIndex);
@@ -715,6 +743,16 @@ export function DuelArenaView({
         setAceCutIn({ key: Date.now(), card, label: ev.label });
         window.setTimeout(() => setAceCutIn(null), 1550);
       }
+    } else if (ev.type === 'MILLENNIUM_POWER') {
+      const isOverdrive = /surcharge|overdrive/i.test(ev.label);
+      soundEngine.playMillenniumPower(isOverdrive ? 'solid_vision_overdrive' : 'destiny_draw');
+      setImpactFlash({ key: Date.now(), tone: 'gold', heavy: true });
+      setHitCallout({
+        key: Date.now(),
+        title: 'POUVOIR DU MILLÉNAIRE !',
+        sub: ev.label,
+        tone: 'gold',
+      });
     } else if (ev.type === 'SPELL') {
       soundEngine.playSpellActivate(ev.zoneIndex);
     } else if (ev.type === 'TRAP' || ev.type === 'CHAIN') {
@@ -860,11 +898,32 @@ export function DuelArenaView({
     return () => window.clearTimeout(timer);
   }, [duel, isMultiplayer, showPauseModal]);
 
-  // Keyboard shortcuts (Escape / Space / B / E)
+  const CAMERA_PRESET_CYCLE: Array<{ id: ArenaCameraPreset; label: string }> = [
+    { id: 'TACTICAL', label: 'Tactique' },
+    { id: 'DUELIST_POV', label: 'Duelliste' },
+    { id: 'CINEMATIC_LOW', label: 'Cinématique' },
+    { id: 'AERIAL', label: 'Aérienne' },
+  ];
+
+  const cycleCameraPreset = () => {
+    const idx = CAMERA_PRESET_CYCLE.findIndex((p) => p.id === cameraPreset);
+    const next = CAMERA_PRESET_CYCLE[(idx + 1) % CAMERA_PRESET_CYCLE.length];
+    soundEngine.playMechanicalClick(1.18);
+    setCameraPreset(next.id);
+    setIsOrbitModified(false);
+    arenaSceneRef.current?.setCameraPreset(next.id);
+  };
+
+  // Keyboard shortcuts (Escape / Space / B / E / C / P)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
       if (e.key === 'Escape') {
-        if (pendingDropSummon) setPendingDropSummon(null);
+        if (pendingTributeSummon) setPendingTributeSummon(null);
+        else if (showDestinyDrawModal) setShowDestinyDrawModal(false);
+        else if (pendingDropSummon) setPendingDropSummon(null);
         else if (showExtraModal) setShowExtraModal(false);
         else if (graveyardModalSide) setGraveyardModalSide(null);
         else if (selectedHandId || selectedAttackerIdx !== null) {
@@ -878,6 +937,20 @@ export function DuelArenaView({
           e.preventDefault();
           handleAdvancePhase();
         }
+      } else if ((e.key === 'b' || e.key === 'B') && duel.activePlayer === 'player' && duel.phase === 'MP1' && !duel.winner && !duel.pendingChain) {
+        if (duel.turn > 1 || Boolean(duel.puzzleId)) {
+          e.preventDefault();
+          handleAdvancePhase();
+        }
+      } else if ((e.key === 'e' || e.key === 'E') && duel.activePlayer === 'player' && !duel.winner && !duel.pendingChain) {
+        e.preventDefault();
+        handleEndTurn();
+      } else if (e.key === 'c' || e.key === 'C') {
+        e.preventDefault();
+        cycleCameraPreset();
+      } else if ((e.key === 'p' || e.key === 'P') && !duel.winner) {
+        e.preventDefault();
+        setShowPauseModal((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -888,6 +961,23 @@ export function DuelArenaView({
   const player = duel.players.player;
   const opponent = duel.players.opponent;
   const oppHasMonsters = opponent.monsters.some((m) => m !== null);
+  const activeArenaTheme = getArenaUniverseConfig(duel.arenaSkin);
+
+  const playerTactics = useMemo(() => analyzeDuelTactics(duel, 'player'), [duel]);
+  const millenniumReady = useMemo(
+    () => isPlayerTurn && canActivateMillenniumPower(duel, 'player').allowed,
+    [duel, isPlayerTurn]
+  );
+  const uniqueDeckCardsForDestiny = useMemo(() => {
+    const seen = new Set<string>();
+    const list: CardDefinition[] = [];
+    for (const inst of player.deck) {
+      if (seen.has(inst.cardId)) continue;
+      seen.add(inst.cardId);
+      list.push(getCard(inst.cardId));
+    }
+    return list.sort((a, b) => (b.atk ?? 1800) - (a.atk ?? 1800));
+  }, [player.deck]);
 
   const displayPlayerLp = useRollingNumber(player.lp);
   const displayOppLp = useRollingNumber(opponent.lp);
@@ -937,23 +1027,70 @@ export function DuelArenaView({
     instanceId: string,
     position: 'ATK' | 'DEF',
     faceDown: boolean,
-    preferredZoneIndex?: number
+    preferredZoneIndex?: number,
+    explicitTributeSlots?: number[]
   ) => {
+    if (!explicitTributeSlots) {
+      const check = canNormalSummonCard(duel, 'player', instanceId);
+      const occupiedCount = player.monsters.filter((m) => m !== null).length;
+      if (check.allowed && check.requiredTributes > 0 && occupiedCount > check.requiredTributes) {
+        const inst = player.hand.find((c) => c.instanceId === instanceId);
+        if (inst) {
+          soundEngine.playMechanicalClick(1.1);
+          setPendingDropSummon(null);
+          setPendingTributeSummon({
+            instanceId,
+            cardId: inst.cardId,
+            position,
+            faceDown,
+            requiredTributes: check.requiredTributes,
+            preferredZoneIndex,
+            selectedSlots: [],
+          });
+          return;
+        }
+      }
+    }
+
     soundEngine.playMechanicalClick(1.1);
     setSelectedHandId(null);
     setPendingDropSummon(null);
+    setPendingTributeSummon(null);
     if (isMultiplayer) {
       onMultiplayerAction?.({
         type: 'SUMMON',
         handInstanceId: instanceId,
         position,
         faceDown,
+        tributeSlots: explicitTributeSlots ?? [],
         preferredZoneIndex,
       });
     } else {
       setDuel((prev) =>
-        summonMonster(prev, 'player', instanceId, position, faceDown, [], preferredZoneIndex)
+        summonMonster(
+          prev,
+          'player',
+          instanceId,
+          position,
+          faceDown,
+          explicitTributeSlots ?? [],
+          preferredZoneIndex
+        )
       );
+    }
+  };
+
+  const dispatchMillenniumPower = (powerId: MillenniumPowerId, preferredCardId?: string) => {
+    soundEngine.playDivineSummon();
+    setShowDestinyDrawModal(false);
+    if (isMultiplayer) {
+      onMultiplayerAction?.({
+        type: 'MILLENNIUM_POWER',
+        powerId,
+        preferredCardId,
+      });
+    } else {
+      setDuel((prev) => activateMillenniumPower(prev, 'player', powerId, preferredCardId));
     }
   };
 
@@ -1373,6 +1510,21 @@ export function DuelArenaView({
     return computeBattlePreview(duel, 'player', activeAttackerIdx, activeTargetSlot);
   }, [duel, activeAttackerIdx, activeTargetSlot]);
 
+  // Live 3D Solid-Vision Battle Phase Targeting Laser Arc in Three.js Scene
+  useEffect(() => {
+    if (
+      duel.activePlayer === 'player' &&
+      duel.phase === 'BP' &&
+      activeAttackerIdx !== null &&
+      activeTargetSlot !== null &&
+      !duel.winner
+    ) {
+      arenaSceneRef.current?.setAttackTargetLine(activeAttackerIdx, activeTargetSlot);
+    } else {
+      arenaSceneRef.current?.setAttackTargetLine(null, null);
+    }
+  }, [duel.activePlayer, duel.phase, duel.winner, activeAttackerIdx, activeTargetSlot]);
+
   // Curved SVG arrow geometry for Battle Phase (both drag-attack AND click-selected attacker targeting!)
   const targetingArrowCoords = useMemo(() => {
     if (dragAttack) {
@@ -1489,6 +1641,15 @@ export function DuelArenaView({
         companion={companion}
         sceneHandleRef={arenaSceneRef}
       />
+
+      {/* 1b. Low-LP Peripheral Crimson Danger Vignette (<= 2000 LP, zero backdrop-blur) */}
+      {!duel.winner && player.lp > 0 && player.lp <= 2000 && (
+        <div
+          aria-hidden="true"
+          data-testid="low-lp-vignette"
+          className="pointer-events-none fixed inset-0 z-10 bg-[radial-gradient(ellipse_at_center,transparent_58%,rgba(225,29,72,0.34)_100%)]"
+        />
+      )}
 
       {/* 2. Luminous Animated SVG Targeting Arrow & Lock-On Reticle */}
       {targetingArrowCoords && (
@@ -1922,7 +2083,10 @@ export function DuelArenaView({
       {/* 6. Main Tactical HUD Overlay (NO backdrop-blur over WebGL) */}
       <div className="relative z-10 w-full h-full flex flex-col justify-between pointer-events-none">
         {/* TOP BAR — Opponent Fighting-Game LP Bar, Phase Stepper & Compact Controls */}
-        <header className="pointer-events-auto flex items-center justify-between gap-2 px-2.5 sm:px-5 py-1.5 sm:py-2 bg-[#070b15]/92 border-b border-amber-500/35">
+        <header
+          data-arena-universe={activeArenaTheme.canonicalId}
+          className={`pointer-events-auto flex items-center justify-between gap-2 px-2.5 sm:px-5 py-1.5 sm:py-2 transition-colors duration-300 ${activeArenaTheme.hud.headerClass}`}
+        >
           {/* Opponent Fighting-Game LP Bar with Symmetrical Duel Disk Chassis & Avatar Medallion */}
           <div
             data-testid="opponent-duel-disk-chassis"
@@ -1981,9 +2145,9 @@ export function DuelArenaView({
           </div>
 
           {/* Center Phase Stepper, Active 3D Universe Arena Switcher & Special Rules */}
-          <div className="hidden md:flex flex-col items-center gap-1">
-            <div className="flex items-center gap-1.5">
-              <span className="font-display text-[11px] font-bold text-amber-300 mr-1 whitespace-nowrap">
+          <div className="hidden md:flex flex-col items-center gap-1 min-w-0">
+            <div className="flex items-center gap-1">
+              <span className={`font-display text-[10.5px] font-bold mr-1 whitespace-nowrap ${activeArenaTheme.hud.turnTextClass}`}>
                 TOUR {duel.turn} · {duel.activePlayer === 'player' ? 'VOTRE TOUR' : 'TOUR ADVERSE'}
               </span>
               {(['DP', 'SP', 'MP1', 'BP', 'MP2', 'EP'] as DuelPhase[]).map((ph) => {
@@ -1991,9 +2155,9 @@ export function DuelArenaView({
                 return (
                   <span
                     key={ph}
-                    className={`px-2 py-0.5 rounded text-[10px] font-display font-bold border ${
+                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-display font-bold border transition-colors ${
                       active
-                        ? 'bg-amber-400 text-slate-950 border-amber-200'
+                        ? activeArenaTheme.hud.phaseActiveClass
                         : 'bg-[#0e1628] text-slate-400 border-slate-700'
                     }`}
                   >
@@ -2001,11 +2165,26 @@ export function DuelArenaView({
                   </span>
                 );
               })}
+              {isMultiplayer && (
+                <span
+                  className={`ml-1.5 px-2 py-0.5 rounded text-[10.5px] font-mono-num font-bold flex items-center gap-1 border ${
+                    turnSecondsLeft <= 15
+                      ? 'bg-rose-950 text-rose-300 border-rose-500'
+                      : 'bg-slate-900 text-cyan-300 border-cyan-500/40'
+                  }`}
+                >
+                  <Clock className="w-3 h-3" />
+                  {turnSecondsLeft}s
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
               <div
                 data-testid="duel-arena-universe-badge"
-                className="ml-1.5 flex items-center gap-1 px-2 py-0.5 rounded bg-[#0c162c] border border-cyan-400/50 text-[10px] font-display text-cyan-200"
+                className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-display transition-colors ${activeArenaTheme.hud.badgeClass}`}
               >
-                <Sparkles className="w-3 h-3 text-amber-300 shrink-0" />
+                <Sparkles className="w-3 h-3 shrink-0" />
                 <select
                   data-testid="duel-arena-switcher"
                   aria-label="Changer d'univers d'arène 3D"
@@ -2015,7 +2194,7 @@ export function DuelArenaView({
                     soundEngine.playHoloHumZoom(2);
                     setDuel((prev) => ({ ...prev, arenaSkin: nextSkin }));
                   }}
-                  className="bg-transparent text-cyan-200 font-display font-bold text-[10px] focus:outline-none cursor-pointer"
+                  className={`bg-transparent font-display font-bold text-[9.5px] max-w-[130px] xl:max-w-[155px] truncate focus:outline-none cursor-pointer ${activeArenaTheme.hud.selectTextClass}`}
                 >
                   {ALL_UNIVERSE_ARENAS.map((skinId) => (
                     <option key={skinId} value={skinId} className="bg-[#091224] text-amber-200">
@@ -2026,17 +2205,17 @@ export function DuelArenaView({
               </div>
               <div
                 data-testid="duel-epic-music-badge"
-                className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#180d2c] border border-amber-400/55 text-[10px] font-display text-amber-200"
+                className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[#180d2c] border border-amber-400/55 text-[9.5px] font-display text-amber-200"
               >
                 {settings.musicEnabled ? (
                   <span
                     data-testid="duel-epic-music-eq"
                     aria-hidden="true"
-                    className="flex items-end gap-[1.5px] h-3"
+                    className="flex items-end gap-[1.5px] h-2.5"
                   >
-                    <span className="w-[2px] h-2 bg-amber-400 animate-pulse" />
-                    <span className="w-[2px] h-3 bg-cyan-300 animate-bounce" />
-                    <span className="w-[2px] h-1.5 bg-fuchsia-400 animate-pulse" />
+                    <span className="w-[2px] h-1.5 bg-amber-400 animate-pulse" />
+                    <span className="w-[2px] h-2.5 bg-cyan-300 animate-bounce" />
+                    <span className="w-[2px] h-1 bg-fuchsia-400 animate-pulse" />
                   </span>
                 ) : (
                   <Music className="w-3 h-3 text-slate-500 shrink-0" />
@@ -2050,7 +2229,7 @@ export function DuelArenaView({
                     setEpicTrackId(nextTrack);
                     soundEngine.setEpicCombatTrack(nextTrack);
                   }}
-                  className="bg-transparent text-amber-200 font-display font-bold text-[10px] focus:outline-none cursor-pointer"
+                  className="bg-transparent text-amber-200 font-display font-bold text-[9.5px] max-w-[130px] xl:max-w-[155px] truncate focus:outline-none cursor-pointer"
                 >
                   <option value="auto_epic" className="bg-[#091224] text-cyan-200">
                     ⚡ OST Épique Dynamique (Auto)
@@ -2066,18 +2245,6 @@ export function DuelArenaView({
                   ))}
                 </select>
               </div>
-              {isMultiplayer && (
-                <span
-                  className={`ml-2 px-2 py-0.5 rounded text-[11px] font-mono-num font-bold flex items-center gap-1 border ${
-                    turnSecondsLeft <= 15
-                      ? 'bg-rose-950 text-rose-300 border-rose-500'
-                      : 'bg-slate-900 text-cyan-300 border-cyan-500/40'
-                  }`}
-                >
-                  <Clock className="w-3 h-3" />
-                  {turnSecondsLeft}s
-                </span>
-              )}
             </div>
 
             {/* Active Raid Rule / Magnetic Field / Puzzle subtitle */}
@@ -2105,22 +2272,35 @@ export function DuelArenaView({
           </div>
 
           {/* Right Quick Audio / Cam / Free 3D Orbit Reset / Mobile Mode / Fullscreen / Log / Pause Controls */}
-          <div className="flex items-center gap-1 sm:gap-1.5">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              data-testid="duel-camera-preset-btn"
+              onClick={cycleCameraPreset}
+              aria-label="Changer d'angle de caméra 3D"
+              title="Changer d'angle de caméra 3D (Raccourci : C)"
+              className="px-1.5 py-1.5 rounded border bg-[#0f182c] hover:border-amber-300 border-amber-400/50 text-amber-200 cursor-pointer flex items-center gap-1 text-[10px] font-display font-bold transition-all whitespace-nowrap"
+            >
+              <Camera className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="hidden lg:inline">
+                {CAMERA_PRESET_CYCLE.find((p) => p.id === cameraPreset)?.label ?? 'Tactique'}
+              </span>
+            </button>
             <button
               type="button"
               data-testid="duel-reset-camera-3d"
               onClick={resetCameraView3D}
               aria-label="Réinitialiser la caméra 3D libre"
               title="Orbite libre : glissez le fond de l'arène ou double-cliquez sur un monstre pour zoomer son hologramme 3D (Cliquez ici pour réinitialiser la vue)"
-              className={`px-2 py-1.5 rounded border cursor-pointer flex items-center gap-1 text-[10px] font-display font-bold transition-all ${
+              className={`px-1.5 py-1.5 rounded border cursor-pointer flex items-center gap-1 text-[10px] font-display font-bold transition-all whitespace-nowrap ${
                 inspectedHolo3D || isOrbitModified
                   ? 'bg-amber-400/25 border-amber-300 text-amber-200 shadow-[0_0_12px_rgba(250,204,21,0.35)]'
                   : 'bg-[#0f182c] border-cyan-500/40 text-cyan-200 hover:border-cyan-300'
               }`}
             >
-              <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
-              <span className="hidden lg:inline">
-                {inspectedHolo3D ? 'Quitter Zoom 3D' : isOrbitModified ? 'Réinit. Vue 3D' : 'Caméra 3D'}
+              <RotateCcw className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className={inspectedHolo3D || isOrbitModified ? 'inline' : 'hidden 2xl:inline'}>
+                {inspectedHolo3D ? 'Quitter Zoom 3D' : isOrbitModified ? 'Réinit. 3D' : 'Caméra 3D'}
               </span>
             </button>
             <button
@@ -2132,14 +2312,14 @@ export function DuelArenaView({
               }}
               aria-label={isMobile ? 'Mode Mobile actif' : 'Activer le Mode Mobile'}
               title="Basculer le Mode Mobile (Interface Téléphone)"
-              className={`px-2 py-1.5 rounded border cursor-pointer flex items-center gap-1 text-[10px] font-display font-bold ${
+              className={`px-1.5 py-1.5 rounded border cursor-pointer flex items-center gap-1 text-[10px] font-display font-bold whitespace-nowrap ${
                 isMobile
                   ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-[0_0_10px_rgba(34,211,238,0.3)]'
                   : 'bg-[#0f182c] border-slate-700 text-slate-300'
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5 text-cyan-300" />
-              <span className="hidden sm:inline">Mobile</span>
+              <Smartphone className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              <span className="hidden 2xl:inline">Mobile</span>
             </button>
             {onToggleFullscreen && (
               <button
@@ -2151,18 +2331,18 @@ export function DuelArenaView({
                 }}
                 aria-label={isFullscreenMode ? 'Quitter le Mode Plein Écran' : 'Activer le Mode Plein Écran'}
                 title="Basculer le Mode Plein Écran (Raccourci : F)"
-                className={`px-2 py-1.5 rounded border cursor-pointer flex items-center gap-1 text-[10px] font-display font-bold ${
+                className={`px-1.5 py-1.5 rounded border cursor-pointer flex items-center gap-1 text-[10px] font-display font-bold whitespace-nowrap ${
                   isFullscreenMode
                     ? 'bg-amber-500/25 border-amber-400 text-amber-200 shadow-[0_0_12px_rgba(250,204,21,0.35)]'
                     : 'bg-[#0f182c] border-slate-700 text-slate-300'
                 }`}
               >
                 {isFullscreenMode ? (
-                  <Minimize2 className="w-3.5 h-3.5 text-amber-300" />
+                  <Minimize2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 ) : (
-                  <Maximize2 className="w-3.5 h-3.5 text-amber-300" />
+                  <Maximize2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 )}
-                <span className="hidden sm:inline">
+                <span className="hidden 2xl:inline">
                   {isFullscreenMode ? 'Quitter' : 'Plein Écran'}
                 </span>
               </button>
@@ -2363,17 +2543,17 @@ export function DuelArenaView({
           <div
             data-testid="phase-objective-ribbon"
             className={`pointer-events-auto mx-auto ${
-              isMobile ? 'mt-0.5 px-2.5 py-1 text-[10px]' : 'mt-1.5 px-3.5 py-1.5 text-xs'
-            } rounded-lg bg-[#081224]/95 border border-cyan-400/60 text-cyan-100 max-w-3xl flex flex-wrap items-center justify-between gap-2 shadow-[0_8px_24px_rgba(0,0,0,0.65)]`}
+              isMobile ? 'mt-0.5 px-2.5 py-1 text-[10px]' : 'mt-1.5 px-3 py-1 text-xs'
+            } rounded-lg bg-[#081224]/95 border border-cyan-400/60 text-cyan-100 max-w-4xl flex flex-nowrap items-center justify-between gap-2 shadow-[0_8px_24px_rgba(0,0,0,0.65)]`}
           >
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
               <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-display text-[9.5px] font-black tracking-wider shrink-0">
                 {phaseObjectiveGuide.phaseBadge}
               </span>
-              <span className="font-display font-bold text-amber-300 text-[11px] sm:text-xs truncate">
+              <span className="font-display font-bold text-amber-300 text-[11px] shrink-0 whitespace-nowrap">
                 {phaseObjectiveGuide.headline}
               </span>
-              <span className="hidden md:inline text-[11px] text-cyan-200/90 leading-snug">
+              <span className="hidden md:inline text-[11px] text-cyan-200/90 leading-snug truncate">
                 · {phaseObjectiveGuide.subline}
               </span>
             </div>
@@ -2401,6 +2581,20 @@ export function DuelArenaView({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Live Lethal Opportunity Alert Banner */}
+        {isPlayerTurn && playerTactics.canWinThisTurn && !duel.winner && !inspectedHolo3D && (
+          <div
+            data-testid="lethal-indicator-badge"
+            className="pointer-events-none mx-auto mt-1 px-3.5 py-1 rounded-lg bg-[#241604]/95 border-2 border-amber-300 text-amber-200 font-display text-[11px] font-black tracking-wide flex items-center gap-2 shadow-[0_0_24px_rgba(250,204,21,0.45)]"
+          >
+            <Flame className="w-3.5 h-3.5 text-amber-300" />
+            <span>LÉTAL POSSIBLE CE TOUR !</span>
+            <span className="font-mono-num text-cyan-200">
+              ({playerTactics.maxPotentialDamage} DMG potentiels)
+            </span>
           </div>
         )}
 
@@ -2692,7 +2886,7 @@ export function DuelArenaView({
                                 {slot.position}
                               </span>
                             </div>
-                            <div className="flex items-center justify-between font-mono-num text-[8.5px] sm:text-[10px] font-black leading-tight mt-0.5">
+                            <div className="flex items-center justify-between gap-1.5 font-mono-num text-[8px] sm:text-[9px] font-black leading-tight mt-0.5 whitespace-nowrap">
                               <span className="text-amber-300">ATK {stats?.atk ?? card.atk ?? 0}</span>
                               <span className="text-sky-300">DEF {stats?.def ?? card.def ?? 0}</span>
                             </div>
@@ -2721,10 +2915,10 @@ export function DuelArenaView({
             </div>
           </div>
 
-          {/* Live Holo Event Ticker (centered over Millennium Eye strip) */}
+          {/* Live Holo Event Ticker (centered over Arena Center Strip) */}
           <div className="flex justify-center pointer-events-none min-h-[18px]">
             {duel.lastHoloEvent && (
-              <div className="px-2.5 py-0.5 sm:px-4 sm:py-1 rounded bg-[#090f1f]/92 border border-amber-500/50 text-[10px] sm:text-xs font-display text-amber-200 max-w-xl truncate shadow-lg">
+              <div className={`px-2.5 py-0.5 sm:px-4 sm:py-1 rounded border text-[10px] sm:text-xs font-display max-w-xl truncate shadow-lg transition-colors ${activeArenaTheme.hud.tickerClass}`}>
                 {duel.lastHoloEvent.label}
               </div>
             )}
@@ -2864,7 +3058,7 @@ export function DuelArenaView({
                                   {slot.position}
                                 </span>
                               </div>
-                              <div className="flex items-center justify-between font-mono-num text-[8.5px] sm:text-[10px] font-black leading-tight mt-0.5">
+                              <div className="flex items-center justify-between gap-1.5 font-mono-num text-[8px] sm:text-[9px] font-black leading-tight mt-0.5 whitespace-nowrap">
                                 <span className="text-amber-300">ATK {stats?.atk ?? card.atk ?? 0}</span>
                                 <span className="text-sky-300">DEF {stats?.def ?? card.def ?? 0}</span>
                               </div>
@@ -2999,7 +3193,7 @@ export function DuelArenaView({
         {/* BOTTOM DOCK — Fighting-Game Player LP, Context Action Bar, Mobile Drag Posture Toggle & Ergonomic Hand Dock */}
         <footer
           data-testid="duel-bottom-dock"
-          className={`pointer-events-auto bg-[#070b15]/96 border-t border-amber-500/45 ${
+          className={`pointer-events-auto transition-colors duration-300 ${activeArenaTheme.hud.dockClass} ${
             isMobile
               ? 'px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] gap-1.5'
               : 'px-3 sm:px-5 pt-2 pb-2.5 gap-2'
@@ -3041,7 +3235,7 @@ export function DuelArenaView({
                     />
                     {/* Live current LP bar */}
                     <div
-                      className="relative h-full bg-gradient-to-r from-cyan-500 via-sky-400 to-amber-300 transition-all duration-150"
+                      className={`relative h-full bg-gradient-to-r transition-all duration-150 ${activeArenaTheme.hud.accentBarClass}`}
                       style={{ width: `${Math.max(0, Math.min(100, (player.lp / player.maxLp) * 100))}%` }}
                     />
                   </div>
@@ -3077,6 +3271,65 @@ export function DuelArenaView({
                   )}
                 </button>
               )}
+
+              {/* Millennium Power Gauge & Instant Controls */}
+              <div
+                data-testid="millennium-gauge"
+                className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${
+                  millenniumReady
+                    ? 'bg-[#221604]/95 border-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.45)]'
+                    : (player.overdriveTurnsRemaining ?? 0) > 0
+                      ? 'bg-[#1a1204]/95 border-amber-400/80'
+                      : 'bg-[#091224]/95 border-amber-500/35'
+                }`}
+              >
+                <div className="flex flex-col min-w-[90px] sm:min-w-[104px]">
+                  <div className="flex items-center justify-between gap-2 text-[9px] font-display font-bold whitespace-nowrap">
+                    <span className="text-amber-300">MILLÉNAIRE</span>
+                    <span className="font-mono-num text-cyan-200">{player.millenniumGauge ?? 0}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-sm bg-slate-950 border border-amber-500/40 overflow-hidden mt-0.5">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        millenniumReady
+                          ? 'bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400'
+                          : 'bg-gradient-to-r from-amber-600 to-yellow-400'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, player.millenniumGauge ?? 0))}%` }}
+                    />
+                  </div>
+                </div>
+                {millenniumReady && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="millennium-destiny-draw-btn"
+                      onClick={() => {
+                        soundEngine.playMechanicalClick(1.2);
+                        setShowDestinyDrawModal(true);
+                      }}
+                      title="Cœur des Cartes : piochez la carte exacte de votre choix + 500 LP"
+                      className="btn-holo-sheen px-1.5 sm:px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-[9.5px] font-black cursor-pointer whitespace-nowrap"
+                    >
+                      Cœur Cartes
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="millennium-overdrive-btn"
+                      onClick={() => dispatchMillenniumPower('SOLID_VISION_OVERDRIVE')}
+                      title="Surcharge Solid-Vision : +600 ATK/DEF à tous vos monstres et dégâts perforants ce tour"
+                      className="btn-holo-sheen px-1.5 sm:px-2 py-1 rounded bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display text-[9.5px] font-black cursor-pointer whitespace-nowrap"
+                    >
+                      +600 Perf.
+                    </button>
+                  </div>
+                )}
+                {!millenniumReady && (player.overdriveTurnsRemaining ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-300 text-[9px] font-display font-black text-amber-200 whitespace-nowrap">
+                    OVERDRIVE +600
+                  </span>
+                )}
+              </div>
 
               <div className="hidden lg:flex items-center gap-2.5 text-[11px] font-mono-num text-slate-300">
                 <span>Deck {player.deck.length}</span>
@@ -3405,6 +3658,176 @@ export function DuelArenaView({
             >
               Annuler
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL: DESTINY DRAW (CŒUR DES CARTES — POUVOIR DU MILLÉNAIRE) */}
+      {/* =================================================================== */}
+      {showDestinyDrawModal && (
+        <div
+          data-testid="destiny-draw-modal"
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+        >
+          <div className="millennium-frame rounded-2xl p-5 max-w-3xl w-full flex flex-col gap-4 max-h-[86vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-display font-bold text-amber-300 uppercase tracking-widest">
+                  POUVOIR DU MILLÉNAIRE · 100% JAUGE
+                </div>
+                <h2 className="font-display text-xl font-black text-white">
+                  Cœur des Cartes — Choisissez votre Carte du Destin (+500 LP)
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDestinyDrawModal(false)}
+                aria-label="Fermer Cœur des Cartes"
+                className="p-1.5 rounded bg-slate-900 border border-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[#0b1326] border border-amber-400/40">
+              <span className="text-xs text-slate-200">
+                Sélectionnez n’importe quelle carte restante de votre Deck ({player.deck.length} cartes) pour la placer immédiatement en main.
+              </span>
+              <button
+                type="button"
+                onClick={() => dispatchMillenniumPower('DESTINY_DRAW')}
+                className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-xs font-black cursor-pointer shrink-0"
+              >
+                Pioche Tactique Auto
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {uniqueDeckCardsForDestiny.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => dispatchMillenniumPower('DESTINY_DRAW', c.id)}
+                  className="p-2 rounded-xl bg-[#091224] hover:bg-[#132240] border border-slate-700 hover:border-amber-300 flex flex-col items-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <CardVisual card={c} size="xs" />
+                  <span className="font-display text-[10px] font-bold text-amber-200 truncate w-full text-center">
+                    {c.name}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL: INTERACTIVE TRIBUTE SELECTOR */}
+      {/* =================================================================== */}
+      {pendingTributeSummon && (
+        <div
+          data-testid="tribute-selector-modal"
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+        >
+          <div className="millennium-frame rounded-2xl p-5 max-w-xl w-full flex flex-col gap-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-display font-bold text-amber-300 uppercase tracking-widest">
+                  INVOCATION SACRIFICE
+                </div>
+                <h2 className="font-display text-lg font-black text-white">
+                  Choisissez {pendingTributeSummon.requiredTributes} Monstre(s) à Sacrifier pour{' '}
+                  {getCard(pendingTributeSummon.cardId).name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingTributeSummon(null)}
+                aria-label="Annuler l'invocation sacrifice"
+                className="p-1.5 rounded bg-slate-900 border border-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {player.monsters.map((slot, idx) => {
+                if (!slot) return null;
+                const c = getCard(slot.cardId);
+                const stats = getEffectiveStats(slot, duel, 'player');
+                const isSelected = pendingTributeSummon.selectedSlots.includes(idx);
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playMechanicalClick(1.1);
+                      setPendingTributeSummon((prev) => {
+                        if (!prev) return null;
+                        if (prev.selectedSlots.includes(idx)) {
+                          return {
+                            ...prev,
+                            selectedSlots: prev.selectedSlots.filter((s) => s !== idx),
+                          };
+                        }
+                        if (prev.selectedSlots.length >= prev.requiredTributes) {
+                          return {
+                            ...prev,
+                            selectedSlots: [...prev.selectedSlots.slice(1), idx],
+                          };
+                        }
+                        return { ...prev, selectedSlots: [...prev.selectedSlots, idx] };
+                      });
+                    }}
+                    className={`p-2.5 rounded-xl border flex flex-col items-center gap-1.5 cursor-pointer transition-all ${
+                      isSelected
+                        ? 'bg-amber-500/20 border-amber-300 ring-2 ring-amber-300'
+                        : 'bg-[#091224] border-slate-700 hover:border-cyan-400/70'
+                    }`}
+                  >
+                    <CardVisual card={c} size="xs" selected={isSelected} />
+                    <div className="font-mono-num text-[10px] text-amber-200">
+                      Zone {idx + 1} · ATK {stats.atk}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  dispatchSummon(
+                    pendingTributeSummon.instanceId,
+                    pendingTributeSummon.position,
+                    pendingTributeSummon.faceDown,
+                    pendingTributeSummon.preferredZoneIndex,
+                    []
+                  )
+                }
+                className="px-3.5 py-2 rounded-lg bg-[#101c34] hover:bg-slate-800 border border-cyan-400/50 text-cyan-200 font-display text-xs font-bold cursor-pointer"
+              >
+                Auto-Sacrifice
+              </button>
+              <button
+                type="button"
+                disabled={
+                  pendingTributeSummon.selectedSlots.length !== pendingTributeSummon.requiredTributes
+                }
+                onClick={() =>
+                  dispatchSummon(
+                    pendingTributeSummon.instanceId,
+                    pendingTributeSummon.position,
+                    pendingTributeSummon.faceDown,
+                    pendingTributeSummon.preferredZoneIndex,
+                    pendingTributeSummon.selectedSlots
+                  )
+                }
+                className="px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-display text-xs font-black cursor-pointer"
+              >
+                Confirmer ({pendingTributeSummon.selectedSlots.length}/{pendingTributeSummon.requiredTributes})
+              </button>
+            </div>
           </div>
         </div>
       )}

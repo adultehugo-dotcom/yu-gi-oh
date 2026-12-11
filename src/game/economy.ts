@@ -494,6 +494,15 @@ export function createInitialProfile(): PlayerProfile {
     ],
     seasonPassTier: 1,
     seasonPassXp: 20,
+    winStreak: 0,
+    bestWinStreak: 0,
+    bestGauntletFloor: 0,
+    millenniumPowersUsed: 0,
+    godsSummoned: 0,
+    exodiaWins: 0,
+    packsOpened: 0,
+    achievementsUnlocked: [],
+    achievementsClaimed: [],
   };
 }
 
@@ -539,6 +548,12 @@ export function loadProfile(): PlayerProfile {
       ),
       arenaSelectionMode: parsed.arenaSelectionMode ?? 'random',
       replays: Array.isArray(parsed.replays) ? parsed.replays.slice(0, 12) : [],
+      achievementsUnlocked: Array.isArray(parsed.achievementsUnlocked)
+        ? parsed.achievementsUnlocked
+        : [],
+      achievementsClaimed: Array.isArray(parsed.achievementsClaimed)
+        ? parsed.achievementsClaimed
+        : [],
     };
     const migrated = applyDevResourcesMigration(merged);
     if (!parsed.devGrantApplied) {
@@ -732,6 +747,7 @@ export function openBoosterPack(
   const sortedOpened = sortPackPullsByRarity(opened);
 
   next.pityCounter = gotUrOrHigher ? 0 : nextPity;
+  next.packsOpened = (next.packsOpened ?? 0) + 1;
   next.seasonPassXp += 25;
   if (next.seasonPassXp >= 100) {
     next.seasonPassTier += 1;
@@ -739,8 +755,9 @@ export function openBoosterPack(
     next.gems += 100;
   }
 
-  saveProfile(next);
-  return { profile: next, cards: sortedOpened, triggeredPity };
+  const withAchievements = evaluateAchievements(next);
+  saveProfile(withAchievements);
+  return { profile: withAchievements, cards: sortedOpened, triggeredPity };
 }
 
 /** Generates a fair 30-card Sealed Draft Pool from 6 virtual Classic boosters */
@@ -928,6 +945,7 @@ export function recordDuelOutcome(
     duelState?: DuelState;
     isDraft?: boolean;
     isTournamentFinal?: boolean;
+    gauntletFloorCleared?: number;
   }
 ): PlayerProfile {
   const baseGems = options?.rewardGems ?? (won ? 120 : 40);
@@ -997,6 +1015,23 @@ export function recordDuelOutcome(
     passBonus = 100;
   }
 
+  const nextWinStreak = won ? (profile.winStreak ?? 0) + 1 : 0;
+  const bestWinStreak = Math.max(profile.bestWinStreak ?? 0, nextWinStreak);
+  const floorFromState =
+    won && options?.duelState?.mode === 'GAUNTLET' && options.duelState.gauntletFloor
+      ? options.duelState.gauntletFloor
+      : 0;
+  const floorFromOpt = won && options?.gauntletFloorCleared ? options.gauntletFloorCleared : 0;
+  const gauntletFloorCleared = Math.max(
+    profile.bestGauntletFloor ?? 0,
+    floorFromState,
+    floorFromOpt
+  );
+  const duelMillenniumUses = options?.duelState?.stats?.millenniumPowersUsed ?? 0;
+  const duelGodSummons = options?.duelState?.stats?.godsSummoned ?? 0;
+  const wasExodiaWin =
+    won && Boolean(options?.duelState?.winReason?.toUpperCase().includes('EXODIA'));
+
   const next: PlayerProfile = {
     ...profile,
     gems: profile.gems + baseGems + passBonus,
@@ -1005,6 +1040,12 @@ export function recordDuelOutcome(
     level,
     wins: profile.wins + (won ? 1 : 0),
     losses: profile.losses + (won ? 0 : 1),
+    winStreak: nextWinStreak,
+    bestWinStreak,
+    bestGauntletFloor: gauntletFloorCleared,
+    millenniumPowersUsed: (profile.millenniumPowersUsed ?? 0) + duelMillenniumUses,
+    godsSummoned: (profile.godsSummoned ?? 0) + duelGodSummons,
+    exodiaWins: (profile.exodiaWins ?? 0) + (wasExodiaWin ? 1 : 0),
     collection: nextCollection,
     defeatedStoryIds,
     solvedPuzzleIds,
@@ -1017,11 +1058,15 @@ export function recordDuelOutcome(
     dailyQuests: profile.dailyQuests.map((q) => {
       if (q.id === 'q_play_duel') return { ...q, progress: Math.min(q.target, q.progress + 1) };
       if (q.id === 'q_win_duel' && won) return { ...q, progress: Math.min(q.target, q.progress + 1) };
+      if (q.id === 'q_summon_boss' && (duelGodSummons > 0 || (options?.duelState?.stats?.extraDeckSummons ?? 0) > 0)) {
+        return { ...q, progress: Math.min(q.target, q.progress + 1) };
+      }
       return q;
     }),
   };
-  saveProfile(next);
-  return next;
+  const evaluated = evaluateAchievements(next);
+  saveProfile(evaluated);
+  return evaluated;
 }
 
 export function updateProfileSettings(
@@ -1092,3 +1137,127 @@ export function decodeDeckCode(
     return null;
   }
 }
+
+// =========================================================================
+// SUCCÈS DU PHARAON (ACHIEVEMENTS & TROPHY SYSTEM)
+// =========================================================================
+
+export interface AchievementDef {
+  id: string;
+  title: string;
+  description: string;
+  rewardGems: number;
+  rewardDust: number;
+  accent: 'gold' | 'cyan' | 'fuchsia' | 'emerald';
+  check: (p: PlayerProfile) => boolean;
+}
+
+export const ACHIEVEMENT_DEFS: AchievementDef[] = [
+  {
+    id: 'ach_first_victory',
+    title: 'Premier Sang Battle City',
+    description: 'Remporter votre toute première victoire en duel 3D.',
+    rewardGems: 200,
+    rewardDust: 100,
+    accent: 'emerald',
+    check: (p) => p.wins >= 1,
+  },
+  {
+    id: 'ach_streak_3',
+    title: 'Série Invaincue ×3',
+    description: 'Enchaîner 3 victoires consécutives sans défaite.',
+    rewardGems: 350,
+    rewardDust: 180,
+    accent: 'gold',
+    check: (p) => (p.bestWinStreak ?? 0) >= 3,
+  },
+  {
+    id: 'ach_millennium_power',
+    title: 'Cœur des Cartes Éveillé',
+    description: 'Déclencher le Pouvoir du Millénaire en duel.',
+    rewardGems: 250,
+    rewardDust: 150,
+    accent: 'gold',
+    check: (p) => (p.millenniumPowersUsed ?? 0) >= 1,
+  },
+  {
+    id: 'ach_god_summoner',
+    title: 'Élu des Dieux Égyptiens',
+    description: 'Invoquer Slifer, Obelisk ou le Dragon Ailé de Râ sur l’arène 3D.',
+    rewardGems: 400,
+    rewardDust: 250,
+    accent: 'gold',
+    check: (p) => (p.godsSummoned ?? 0) >= 1,
+  },
+  {
+    id: 'ach_exodia_master',
+    title: 'Sceau de l’Interdit',
+    description: 'Gagner un duel en réunissant les 5 pièces d’Exodia le Maudit.',
+    rewardGems: 500,
+    rewardDust: 300,
+    accent: 'fuchsia',
+    check: (p) => (p.exodiaWins ?? 0) >= 1,
+  },
+  {
+    id: 'ach_puzzle_genius',
+    title: 'Tacticien du Millénaire',
+    description: 'Résoudre au moins 3 Duel Puzzles en 1 tour.',
+    rewardGems: 350,
+    rewardDust: 200,
+    accent: 'cyan',
+    check: (p) => p.solvedPuzzleIds.length >= 3,
+  },
+  {
+    id: 'ach_gauntlet_climber',
+    title: 'Conquérant de la Tour du Pharaon',
+    description: 'Atteindre l’Étage 3 de la Tour du Pharaon (Mode Survie).',
+    rewardGems: 450,
+    rewardDust: 250,
+    accent: 'fuchsia',
+    check: (p) => (p.bestGauntletFloor ?? 0) >= 3,
+  },
+  {
+    id: 'ach_pack_collector',
+    title: 'Collectionneur KaibaCorp',
+    description: 'Ouvrir au moins 3 boosters dans la boutique.',
+    rewardGems: 250,
+    rewardDust: 150,
+    accent: 'cyan',
+    check: (p) => (p.packsOpened ?? 0) >= 3,
+  },
+];
+
+export function evaluateAchievements(profile: PlayerProfile): PlayerProfile {
+  const unlocked = new Set(profile.achievementsUnlocked ?? []);
+  let changed = false;
+  for (const ach of ACHIEVEMENT_DEFS) {
+    if (!unlocked.has(ach.id) && ach.check(profile)) {
+      unlocked.add(ach.id);
+      changed = true;
+    }
+  }
+  if (!changed) return profile;
+  return {
+    ...profile,
+    achievementsUnlocked: Array.from(unlocked),
+  };
+}
+
+export function claimAchievement(profile: PlayerProfile, achievementId: string): PlayerProfile {
+  const def = ACHIEVEMENT_DEFS.find((a) => a.id === achievementId);
+  if (!def) return profile;
+  const unlocked = profile.achievementsUnlocked ?? [];
+  const claimed = profile.achievementsClaimed ?? [];
+  if (!unlocked.includes(achievementId) || claimed.includes(achievementId)) {
+    return profile;
+  }
+  const next: PlayerProfile = {
+    ...profile,
+    gems: profile.gems + def.rewardGems,
+    holoDust: profile.holoDust + def.rewardDust,
+    achievementsClaimed: [...claimed, achievementId],
+  };
+  saveProfile(next);
+  return next;
+}
+

@@ -1,4 +1,4 @@
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   OFFICIAL_CARD_BACK_REMOTE_URL,
   OFFICIAL_CARD_BACK_URL,
@@ -179,8 +179,36 @@ export function CardVisual({
   onMouseLeave,
   ariaLabel,
 }: CardVisualProps) {
+  const cardBtnRef = useRef<HTMLButtonElement | null>(null);
   const isCompactSize = size === '2xs' || size === 'mobile-hand' || size === 'xs';
   const isDefenseRotated = position === 'DEF' && (isCompactSize || size === 'sm');
+  const enable3dTilt = !isCompactSize && !isDefenseRotated;
+
+  const handlePointerMove3D = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!enable3dTilt) return;
+    const el = cardBtnRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
+    const maxAngle = size === 'lg' ? 11 : size === 'md' ? 9.5 : 8;
+    el.style.setProperty('--card-rx', `${(-ny * maxAngle).toFixed(2)}deg`);
+    el.style.setProperty('--card-ry', `${(nx * maxAngle).toFixed(2)}deg`);
+    el.style.setProperty('--foil-x', `${(((nx + 1) * 0.5) * 100).toFixed(1)}%`);
+    el.style.setProperty('--foil-y', `${(((ny + 1) * 0.5) * 100).toFixed(1)}%`);
+    el.style.setProperty('--foil-opacity', '1');
+  };
+
+  const handlePointerLeave3D = () => {
+    const el = cardBtnRef.current;
+    if (el) {
+      el.style.setProperty('--card-rx', '0deg');
+      el.style.setProperty('--card-ry', '0deg');
+      el.style.setProperty('--foil-opacity', '0');
+    }
+    onMouseLeave?.();
+  };
 
   const badgeToneClasses: Record<NonNullable<CardVisualProps['badgeTone']>, string> = {
     gold: 'bg-amber-400 text-slate-950 border-amber-100 shadow-[0_0_12px_rgba(250,204,21,0.8)]',
@@ -244,6 +272,8 @@ export function CardVisual({
         : card.rarity === 'SR'
           ? 'foil-sr'
           : '';
+  const isPrismaticRarity =
+    card.rarity === 'SHR' || card.rarity === 'UR' || card.rarity === 'FAN' || Boolean(card.isEgyptianGod);
 
   const shownAtk = effectiveAtk ?? card.atk;
   const shownDef = effectiveDef ?? card.def;
@@ -264,19 +294,23 @@ export function CardVisual({
 
   return (
     <button
+      ref={cardBtnRef}
       type="button"
       onClick={onClick}
       onPointerDown={onPointerDown}
+      onPointerMove={enable3dTilt ? handlePointerMove3D : undefined}
       onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
+      onMouseLeave={enable3dTilt ? handlePointerLeave3D : onMouseLeave}
       aria-label={
         ariaLabel ??
         `${card.name}${shownAtk !== undefined ? `, ATK ${shownAtk}${shownDef !== undefined ? `, DEF ${shownDef}` : ''}` : ''}`
       }
       data-playable={playable ? 'true' : undefined}
-      className={`group relative rounded-[5px] border-2 p-[4px] flex flex-col text-left overflow-hidden select-none shadow-lg transition-all duration-150 focus-visible:outline-2 focus-visible:outline-amber-300 ${
+      className={`group relative rounded-[5px] border-2 p-[4px] flex flex-col text-left overflow-hidden select-none shadow-[0_10px_24px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.28)] transition-[transform,box-shadow,filter,opacity] duration-150 focus-visible:outline-2 focus-visible:outline-amber-300 ${
         frame.outer
-      } ${SIZE_CLASSES[size]} ${foilClass} ${isDefenseRotated ? 'rotate-90' : ''} ${
+      } ${SIZE_CLASSES[size]} ${foilClass} ${enable3dTilt ? 'card-3d-tilt' : ''} ${
+        isDefenseRotated ? 'rotate-90' : ''
+      } ${
         isGlitched ? 'ring-2 ring-rose-500 brightness-90' : ''
       } ${
         onPointerDown ? 'touch-none' : ''
@@ -292,6 +326,18 @@ export function CardVisual({
               : 'hover:-translate-y-0.5'
       } ${onClick || onPointerDown ? 'cursor-pointer' : 'cursor-default'}`}
     >
+      {/* Dynamic Pointer-Tracked Specular Holographic Foil Overlay */}
+      {enable3dTilt && (
+        <span
+          aria-hidden="true"
+          className={`card-holo-specular ${isPrismaticRarity ? 'card-holo-specular-prism' : ''}`}
+        />
+      )}
+      {/* Recessed Inner Metallic Hairline Bevel */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-[2px] rounded-[3px] border border-white/15 z-20"
+      />
       {/* Crisp Action Badge for Immediately Usable Cards */}
       {actionBadge && playable && (
         <span

@@ -4,18 +4,25 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  activateMillenniumPower,
   advancePhase,
   createInitialDuelState,
   declareAttack,
   detachXyzMaterial,
   endTurn,
   playSpellOrTrap,
+  projectDuelStateForGuest,
   resolveChainResponse,
   specialSummonFromExtraDeck,
   summonMonster,
   toggleMonsterPosition,
 } from './src/game/duelEngine';
-import { ArenaSkinId, DuelState } from './src/game/types';
+import { ArenaSkinId, DuelState, MillenniumPowerId } from './src/game/types';
+import {
+  runDeckSynergyMatch,
+  runSmartCardSearch,
+  runTacticalWebResearch,
+} from './src/server/aiDeckEngine';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -150,25 +157,7 @@ function broadcastOpenRooms(): void {
 
 function projectStateForClient(state: DuelState, isHost: boolean): DuelState {
   if (isHost) return state;
-  return {
-    ...state,
-    activePlayer: state.activePlayer === 'player' ? 'opponent' : 'player',
-    winner: state.winner
-      ? state.winner === 'player'
-        ? 'opponent'
-        : 'player'
-      : null,
-    players: {
-      player: { ...state.players.opponent, id: 'player' },
-      opponent: { ...state.players.player, id: 'opponent' },
-    },
-    lastHoloEvent: state.lastHoloEvent
-      ? {
-          ...state.lastHoloEvent,
-          owner: state.lastHoloEvent.owner === 'player' ? 'opponent' : 'player',
-        }
-      : null,
-  };
+  return projectDuelStateForGuest(state);
 }
 
 function startRoomDuel(room: MultiplayerRoom): void {
@@ -223,7 +212,7 @@ function broadcastRoomState(room: MultiplayerRoom): void {
 
 async function bootstrap() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '8mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -232,7 +221,58 @@ async function bootstrap() {
       activeRooms: rooms.size,
       cachedCardArts: cardArtCache.size,
       cachedFanCardArts: fanCardArtCache.size,
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
     });
+  });
+
+  // =========================================================================
+  // SERVER-SIDE GEMINI AI ROUTES (gemini-embedding-2 & gemini-4-hydrogen)
+  // =========================================================================
+  app.post('/api/ai/smart-search', async (req, res) => {
+    try {
+      const { query, imageBase64, imageMimeType, topK } = req.body ?? {};
+      const result = await runSmartCardSearch({
+        query,
+        imageBase64,
+        imageMimeType,
+        topK,
+      });
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Erreur lors de la recherche sémantique Gemini.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/ai/deck-synergy', async (req, res) => {
+    try {
+      const deckCardIds = Array.isArray(req.body?.deckCardIds)
+        ? (req.body.deckCardIds as string[])
+        : [];
+      const topK = typeof req.body?.topK === 'number' ? req.body.topK : 8;
+      const result = await runDeckSynergyMatch(deckCardIds, topK);
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Erreur lors du calcul des synergies de deck.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/ai/meta-research', async (req, res) => {
+    try {
+      const topic = String(req.body?.topic ?? '');
+      const activeDeckIds = Array.isArray(req.body?.activeDeckIds)
+        ? (req.body.activeDeckIds as string[])
+        : [];
+      const result = await runTacticalWebResearch({ topic, activeDeckIds });
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Erreur lors de la recherche Web stratégique Gemini.';
+      res.status(500).json({ error: message });
+    }
   });
 
   /**
@@ -452,7 +492,7 @@ async function bootstrap() {
       const type = String(msg.type ?? '');
 
       if (type === 'CREATE_ROOM') {
-        client.playerName = String(msg.playerName ?? 'Duelliste').slice(0, 24);
+        client.playerName = String(msg.playerName ?? msg.name ?? 'Duelliste').slice(0, 24);
         client.deck = Array.isArray(msg.deck) ? (msg.deck as string[]) : [];
         client.extraDeck = Array.isArray(msg.extraDeck) ? (msg.extraDeck as string[]) : [];
         client.arenaSkin = (msg.arenaSkin as ArenaSkinId) ?? 'millennium_gold';
@@ -467,13 +507,13 @@ async function bootstrap() {
           state: null,
         });
         client.roomCode = roomCode;
-        sendJson(ws, { type: 'ROOM_CREATED', roomCode });
+        sendJson(ws, { type: 'ROOM_CREATED', roomCode, code: roomCode });
         broadcastOpenRooms();
         return;
       }
 
       if (type === 'JOIN_ROOM') {
-        const roomCode = String(msg.roomCode ?? '').trim().toUpperCase();
+        const roomCode = String(msg.roomCode ?? msg.code ?? '').trim().toUpperCase();
         const room = rooms.get(roomCode);
         if (!room) {
           sendJson(ws, { type: 'ERROR', message: `Salon "${roomCode}" introuvable.` });
@@ -483,7 +523,7 @@ async function bootstrap() {
           sendJson(ws, { type: 'ERROR', message: 'Ce salon est déjà complet ou est le vôtre.' });
           return;
         }
-        client.playerName = String(msg.playerName ?? 'Duelliste').slice(0, 24);
+        client.playerName = String(msg.playerName ?? msg.name ?? 'Duelliste').slice(0, 24);
         client.deck = Array.isArray(msg.deck) ? (msg.deck as string[]) : [];
         client.extraDeck = Array.isArray(msg.extraDeck) ? (msg.extraDeck as string[]) : [];
         client.arenaSkin = (msg.arenaSkin as ArenaSkinId) ?? 'millennium_gold';
@@ -494,7 +534,7 @@ async function bootstrap() {
       }
 
       if (type === 'QUICK_MATCH') {
-        client.playerName = String(msg.playerName ?? 'Duelliste').slice(0, 24);
+        client.playerName = String(msg.playerName ?? msg.name ?? 'Duelliste').slice(0, 24);
         client.deck = Array.isArray(msg.deck) ? (msg.deck as string[]) : [];
         client.extraDeck = Array.isArray(msg.extraDeck) ? (msg.extraDeck as string[]) : [];
         client.arenaSkin = (msg.arenaSkin as ArenaSkinId) ?? 'millennium_gold';
@@ -526,7 +566,7 @@ async function bootstrap() {
         return;
       }
 
-      if (type === 'DUEL_ACTION') {
+      if (type === 'DUEL_ACTION' || type === 'ACTION') {
         if (!client.roomCode) return;
         const room = rooms.get(client.roomCode);
         if (!room || !room.state) return;
@@ -563,6 +603,17 @@ async function bootstrap() {
           );
         } else if (actionType === 'DETACH_XYZ') {
           next = detachXyzMaterial(room.state, who, Number(action.slotIndex ?? 0));
+        } else if (actionType === 'MILLENNIUM_POWER') {
+          const powerId: MillenniumPowerId =
+            action.powerId === 'SOLID_VISION_OVERDRIVE'
+              ? 'SOLID_VISION_OVERDRIVE'
+              : 'DESTINY_DRAW';
+          next = activateMillenniumPower(
+            room.state,
+            who,
+            powerId,
+            typeof action.preferredCardId === 'string' ? action.preferredCardId : undefined
+          );
         } else if (actionType === 'RESOLVE_CHAIN') {
           next = resolveChainResponse(
             room.state,
@@ -625,15 +676,24 @@ async function bootstrap() {
     next();
   });
 
-  // Serve /src/assets directly so root-relative image paths always resolve cleanly
+  // Serve /src/assets directly for plain image requests, but NEVER intercept Vite module imports (?import/?url/?raw/?inline)
   const srcAssetsDir = path.resolve(__dirname, 'src/assets');
   if (fs.existsSync(srcAssetsDir)) {
-    app.use(
-      '/src/assets',
-      express.static(srcAssetsDir, {
-        maxAge: '7d',
-      })
-    );
+    const assetsStatic = express.static(srcAssetsDir, {
+      maxAge: '7d',
+    });
+    app.use('/src/assets', (req, res, next) => {
+      if (
+        'import' in req.query ||
+        'url' in req.query ||
+        'raw' in req.query ||
+        'inline' in req.query
+      ) {
+        next();
+        return;
+      }
+      assetsStatic(req, res, next);
+    });
   }
 
   if (fs.existsSync(distIndex)) {

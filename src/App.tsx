@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BookOpen,
+  Box,
+  Brain,
   Compass,
   Crown,
   Gift,
@@ -18,11 +20,13 @@ import {
 import { ART_ASSETS, getCard } from './game/cardDatabase';
 import { createInitialDuelState } from './game/duelEngine';
 import {
+  ACHIEVEMENT_DEFS,
   ALL_UNIVERSE_ARENAS,
   ARENA_UNIVERSE_LABELS,
   COSMETIC_SHOP_ITEMS,
   DUELIST_TITLE_LABELS,
   buyOrEquipCosmetic,
+  claimAchievement,
   claimQuest,
   incrementQuestProgress,
   loadProfile,
@@ -31,8 +35,12 @@ import {
   setArenaSelectionMode,
   updateProfileSettings,
 } from './game/economy';
+import {
+  AUDIO_MASTERING_PRESETS,
+  type AudioMasteringPresetId,
+} from './game/combatAudioLogic';
 import { soundEngine } from './game/soundEngine';
-import { STORY_NODES } from './game/storyData';
+import { DUEL_PUZZLES, GAUNTLET_FLOORS, STORY_NODES } from './game/storyData';
 import {
   ArenaSkinId,
   DuelPuzzleDef,
@@ -42,13 +50,16 @@ import {
   StoryDuelistNode,
   UserSettings,
 } from './game/types';
+import { AiResearchLabView } from './components/AiResearchLabView';
 import { CardVisual } from './components/CardVisual';
 import { CollectionDeckView } from './components/CollectionDeckView';
 import { DesignIdeasModal } from './components/DesignIdeasModal';
 import { DuelArenaView } from './components/DuelArenaView';
+import { HoloStudio3DModal } from './components/HoloStudio3DModal';
 import { MenuAmbientBackdrop } from './components/MenuAmbientBackdrop';
 import {
   MultiplayerLobbyView,
+  OpenRoomInfo,
   TournamentMatchInfo,
 } from './components/MultiplayerLobbyView';
 import { PackShopView } from './components/PackShopView';
@@ -62,6 +73,7 @@ type AppView =
   | 'STORY'
   | 'SHOP'
   | 'COLLECTION'
+  | 'AI_LAB'
   | 'MULTIPLAYER'
   | 'IDEAS';
 
@@ -82,15 +94,21 @@ export default function App() {
     null
   );
   const [tournamentRound, setTournamentRound] = useState<number>(1);
+  const [gauntletFloor, setGauntletFloor] = useState<number>(1);
+  const [activeGauntletFloor, setActiveGauntletFloor] = useState<number | null>(null);
   const [isDraftDuel, setIsDraftDuel] = useState(false);
 
-  // Settings & Replay Archive modals + SFX Calibration Mixer + KaibaCorp Holo Curtain Transition
+  // Settings & Replay Archive modals + Studio Hologramme 3D + SFX Calibration Mixer + KaibaCorp Holo Curtain Transition
   const [showSettings, setShowSettings] = useState(false);
   const [showReplays, setShowReplays] = useState(false);
+  const [studio3DCardId, setStudio3DCardId] = useState<string | null>(null);
   const [selectedReplay, setSelectedReplay] = useState<SavedReplay | null>(null);
   const [replayIndex, setReplayIndex] = useState(0);
   const [sfxVol, setSfxVol] = useState(() => Math.round(soundEngine.getSfxVolumeScale() * 100));
   const [musicVol, setMusicVol] = useState(() => Math.round(soundEngine.getMusicVolumeScale() * 100));
+  const [masteringPreset, setMasteringPreset] = useState<AudioMasteringPresetId>(() =>
+    soundEngine.getMasteringPreset()
+  );
   const [holoCurtain, setHoloCurtain] = useState<{ key: number; label: string } | null>(null);
   const [hoveredTitleCard, setHoveredTitleCard] = useState<
     'magicien_sombre' | 'dragon_blanc_yeux_bleus' | 'slifer_dragon_ciel'
@@ -185,9 +203,11 @@ export default function App() {
               ? 'BOUTIQUE BOOSTERS KAIBACORP'
               : nextView === 'COLLECTION'
                 ? 'DECK BUILDER PRO & FORGE'
-                : nextView === 'MULTIPLAYER'
-                  ? 'SALON EN LIGNE & TOURNOI'
-                  : 'QUARTIER GÉNÉRAL HOLO-NEXUS'),
+                : nextView === 'AI_LAB'
+                  ? 'LABORATOIRE IA & RECHERCHE WEB'
+                  : nextView === 'MULTIPLAYER'
+                    ? 'SALON EN LIGNE & TOURNOI'
+                    : 'QUARTIER GÉNÉRAL HOLO-NEXUS'),
     });
     setView(nextView);
   };
@@ -206,6 +226,7 @@ export default function App() {
   const [mpRoomCode, setMpRoomCode] = useState<string | null>(null);
   const [mpError, setMpError] = useState<string | null>(null);
   const [mpState, setMpState] = useState<DuelState | null>(null);
+  const [mpOpenRooms, setMpOpenRooms] = useState<OpenRoomInfo[]>([]);
 
   // Sync Accessibility CSS classes & Audio settings onto document.body & soundEngine
   useEffect(() => {
@@ -356,10 +377,44 @@ export default function App() {
     setActiveStoryNode(null);
     setActivePuzzle(null);
     setActiveTournamentMatch(match);
+    setActiveGauntletFloor(null);
     setIsDraftDuel(false);
     setMpState(null);
     setActiveDuel(initial);
     navigateWithHoloCurtain('DUEL', `TOURNOI BATTLE CITY : ${match.opponentName.toUpperCase()}`);
+  };
+
+  // Start Tour du Pharaon (Gauntlet 5-Floor Survival)
+  const startGauntletFloor = (floor: number) => {
+    const floorDef = GAUNTLET_FLOORS.find((f) => f.floor === floor) ?? GAUNTLET_FLOORS[0];
+    const chosenArena = pickNextDuelArena();
+    const initial = createInitialDuelState({
+      playerName: profile.duelistName,
+      playerDeck: profile.activeDeck,
+      playerExtraDeck: profile.extraDeck,
+      opponentName: floorDef.opponentName,
+      opponentTitle: `Étage ${floorDef.floor}/5 · ${floorDef.title}`,
+      opponentDeck: floorDef.deckIds,
+      opponentExtraDeck: floorDef.extraDeckIds,
+      mode: 'GAUNTLET',
+      specialRule: floorDef.specialRule,
+      arenaSkin: chosenArena,
+    });
+    initial.gauntletFloor = floorDef.floor;
+    initial.players.opponent.lp = floorDef.opponentLp;
+    initial.players.opponent.maxLp = floorDef.opponentLp;
+
+    setActiveStoryNode(null);
+    setActivePuzzle(null);
+    setActiveTournamentMatch(null);
+    setActiveGauntletFloor(floorDef.floor);
+    setIsDraftDuel(false);
+    setMpState(null);
+    setActiveDuel(initial);
+    navigateWithHoloCurtain(
+      'DUEL',
+      `TOUR DU PHARAON · ÉTAGE ${floorDef.floor} — ${floorDef.opponentName.toUpperCase()}`
+    );
   };
 
   // WebSocket Multiplayer helpers
@@ -387,7 +442,10 @@ export default function App() {
     ws.onopen = () => {
       ws.send(
         JSON.stringify({
-          ...payload,
+          type: payload.type,
+          roomCode: payload.code,
+          code: payload.code,
+          playerName: profile.duelistName,
           name: profile.duelistName,
           deck: profile.activeDeck,
           extraDeck: profile.extraDeck,
@@ -399,14 +457,31 @@ export default function App() {
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data as string);
-        if (msg.type === 'ROOM_CREATED' || msg.type === 'WAITING') {
+        if (msg.type === 'CONNECTED' || msg.type === 'ROOMS_UPDATE') {
+          if (Array.isArray(msg.openRooms)) {
+            setMpOpenRooms(msg.openRooms as OpenRoomInfo[]);
+          }
+        } else if (
+          msg.type === 'ROOM_CREATED' ||
+          msg.type === 'MATCH_QUEUED' ||
+          msg.type === 'WAITING'
+        ) {
           setMpStatus('waiting');
-          if (msg.code) setMpRoomCode(msg.code);
-        } else if (msg.type === 'MATCH_FOUND' || msg.type === 'STATE_UPDATE') {
+          const resolvedCode = msg.roomCode ?? msg.code;
+          if (resolvedCode) setMpRoomCode(resolvedCode);
+        } else if (
+          msg.type === 'DUEL_START' ||
+          msg.type === 'DUEL_STATE' ||
+          msg.type === 'MATCH_FOUND' ||
+          msg.type === 'STATE_UPDATE'
+        ) {
           setMpStatus('connected');
           setMpState(msg.state as DuelState);
           setActiveDuel(msg.state as DuelState);
           setView('DUEL');
+        } else if (msg.type === 'OPPONENT_LEFT') {
+          setMpError(msg.message ?? 'Votre adversaire a quitté le duel.');
+          setMpStatus('idle');
         } else if (msg.type === 'ERROR') {
           setMpStatus('error');
           setMpError(msg.message ?? 'Erreur serveur multijoueur.');
@@ -424,7 +499,7 @@ export default function App() {
 
   const sendMultiplayerAction = (action: Record<string, unknown>) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'ACTION', action }));
+      wsRef.current.send(JSON.stringify({ type: 'DUEL_ACTION', action }));
     }
   };
 
@@ -435,21 +510,30 @@ export default function App() {
 
     if (isFinished) {
       const isTourneyFinal = Boolean(activeTournamentMatch && activeTournamentMatch.round === 3);
+      const gauntletDef =
+        activeGauntletFloor !== null
+          ? GAUNTLET_FLOORS.find((f) => f.floor === activeGauntletFloor)
+          : undefined;
+
       const rewardGems = activePuzzle
         ? won
           ? activePuzzle.rewardGems
           : 0
-        : activeStoryNode
+        : gauntletDef
           ? won
-            ? activeStoryNode.rewardGems
-            : 45
-          : isTourneyFinal && won
-            ? 500
-            : isDraftDuel && won
-              ? 220
-              : won
-                ? 130
-                : 45;
+            ? gauntletDef.rewardGems
+            : 50
+          : activeStoryNode
+            ? won
+              ? activeStoryNode.rewardGems
+              : 45
+            : isTourneyFinal && won
+              ? 500
+              : isDraftDuel && won
+                ? 220
+                : won
+                  ? 130
+                  : 45;
 
       const updated = recordDuelOutcome(profile, won, {
         storyNodeId: activeStoryNode?.id,
@@ -460,6 +544,7 @@ export default function App() {
         duelState: finalState,
         isDraft: isDraftDuel,
         isTournamentFinal: isTourneyFinal,
+        gauntletFloorCleared: won && activeGauntletFloor !== null ? activeGauntletFloor : undefined,
       });
       setProfile(updated);
 
@@ -467,11 +552,23 @@ export default function App() {
         if (won) setTournamentRound((r) => Math.min(4, r + 1));
         else setTournamentRound(1);
       }
+
+      if (activeGauntletFloor !== null) {
+        if (won) {
+          setGauntletFloor((prev) =>
+            activeGauntletFloor >= GAUNTLET_FLOORS.length
+              ? 1
+              : Math.max(prev, activeGauntletFloor + 1)
+          );
+        } else {
+          setGauntletFloor(1);
+        }
+      }
     }
 
     const returnView: AppView = activeStoryNode || activePuzzle
       ? 'STORY'
-      : activeTournamentMatch || isDraftDuel || mpState
+      : activeTournamentMatch || activeGauntletFloor !== null || isDraftDuel || mpState
         ? 'MULTIPLAYER'
         : 'HUB';
 
@@ -480,6 +577,7 @@ export default function App() {
     setActiveStoryNode(null);
     setActivePuzzle(null);
     setActiveTournamentMatch(null);
+    setActiveGauntletFloor(null);
     setIsDraftDuel(false);
     setView(returnView);
   };
@@ -492,8 +590,8 @@ export default function App() {
       icon: Compass,
       iconClasses: 'bg-amber-500/15 border-amber-400/50 text-amber-300',
       title: 'Mode Histoire & Puzzles',
-      desc: 'Royaume des Duellistes, Battle City, Cycle Jour/Nuit, Factions, Raid Boss et 3 Duel Puzzles en 1 tour.',
-      meta: `${profile.defeatedStoryIds.length}/${STORY_NODES.length} Chapitres · ${profile.solvedPuzzleIds.length}/3 Puzzles`,
+      desc: '7 Chapitres (Joey, Kaiba, Yugi, Marik, Bakura), Factions, Raid Boss et 5 Duel Puzzles en 1 tour.',
+      meta: `${profile.defeatedStoryIds.length}/${STORY_NODES.length} Chapitres · ${profile.solvedPuzzleIds.length}/${DUEL_PUZZLES.length} Puzzles`,
       metaColor: 'text-cyan-300',
     },
     {
@@ -518,9 +616,9 @@ export default function App() {
       id: 'MULTIPLAYER' as const,
       icon: Trophy,
       iconClasses: 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300',
-      title: 'En Ligne, Draft & Tournoi',
-      desc: 'Salons WebSocket temps réel (90s/tour), Mode Draft 6 Boosters et Tournoi Battle City à 8 joueurs.',
-      meta: `${profile.tournamentWins} Coupes · ${profile.draftWins} Drafts`,
+      title: 'En Ligne, Tour du Pharaon & Tournoi',
+      desc: 'Salons WebSocket temps réel, Mode Draft, Tournoi Battle City et Ascension Tour du Pharaon (5 Étages).',
+      meta: `${profile.tournamentWins} Coupes · Tour ${profile.bestGauntletFloor ?? 0}/5`,
       metaColor: 'text-emerald-300',
     },
   ];
@@ -530,6 +628,7 @@ export default function App() {
     view === 'STORY' ||
     view === 'SHOP' ||
     view === 'COLLECTION' ||
+    view === 'AI_LAB' ||
     view === 'MULTIPLAYER';
 
   const handleNavNavigate = (dest: NavDestination) => {
@@ -705,23 +804,35 @@ export default function App() {
               <div className="animate-levitate relative z-10">
                 <svg
                   viewBox="0 0 120 110"
-                  className="w-16 h-14 drop-shadow-[0_0_26px_rgba(250,204,21,0.72)]"
+                  className="w-16 h-14 drop-shadow-[0_0_28px_rgba(250,204,21,0.78)]"
                   aria-hidden="true"
                 >
                   <polygon
                     points="10,12 110,12 60,102"
                     fill="url(#millenniumGold)"
                     stroke="#fef08a"
-                    strokeWidth="3"
+                    strokeWidth="2.8"
+                    strokeLinejoin="round"
+                  />
+                  {/* Beveled gold specular facet shading */}
+                  <polygon points="14,14 60,14 60,96" fill="rgba(255,255,255,0.16)" />
+                  <polygon points="60,14 106,14 60,96" fill="rgba(28,19,6,0.16)" />
+                  <polygon
+                    points="22,20 98,20 60,88"
+                    fill="none"
+                    stroke="rgba(254,240,138,0.52)"
+                    strokeWidth="1.2"
                   />
                   <ellipse cx="60" cy="42" rx="19" ry="10" fill="none" stroke="#1c1306" strokeWidth="3.2" />
                   <circle cx="60" cy="42" r="5" fill="#1c1306" />
-                  <path d="M60 52 L60 72 M50 64 Q60 74 70 64" fill="none" stroke="#1c1306" strokeWidth="2.8" />
+                  <circle cx="58.4" cy="40.4" r="1.5" fill="#fef08a" />
+                  <path d="M60 52 L60 72 M50 64 Q60 74 70 64" fill="none" stroke="#1c1306" strokeWidth="2.8" strokeLinecap="round" />
                   <defs>
                     <linearGradient id="millenniumGold" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#fde047" />
-                      <stop offset="55%" stopColor="#d99b26" />
-                      <stop offset="100%" stopColor="#92400e" />
+                      <stop offset="0%" stopColor="#fef9c3" />
+                      <stop offset="32%" stopColor="#facc15" />
+                      <stop offset="70%" stopColor="#d97706" />
+                      <stop offset="100%" stopColor="#78350f" />
                     </linearGradient>
                   </defs>
                 </svg>
@@ -803,10 +914,10 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.5, delay: 0.34, ease: [0.16, 1, 0.3, 1] }}
             >
-              <h1 className="font-display text-4xl sm:text-6xl font-black tracking-tight title-metal-gold">
+              <h1 className="font-display text-4xl sm:text-6xl font-black tracking-tight title-metal-gold text-balance-display">
                 YU-GI-OH! HOLO-NEXUS
               </h1>
-              <p className="mt-2.5 text-sm sm:text-base text-slate-200 max-w-2xl mx-auto leading-relaxed">
+              <p className="mt-2.5 text-sm sm:text-base text-slate-200 max-w-2xl mx-auto leading-relaxed text-balance-display">
                 Vraies cartes officielles Duel Monsters, plateau Master Duel 3D avec 6 univers d’arènes, hologrammes sculptés, compteur LP psychique, cérémonies 4 actes et Tournoi Battle City.
               </p>
             </motion.div>
@@ -956,6 +1067,26 @@ export default function App() {
             profile={profile}
             onUpdateProfile={setProfile}
             onBack={() => setView('HUB')}
+            onOpenStudio3D={(cardId) => setStudio3DCardId(cardId)}
+            onOpenAiLab={() => navigateWithHoloCurtain('AI_LAB')}
+          />
+        </motion.div>
+      )}
+
+      {/* VIEW: AI RESEARCH & SEMANTIC LAB */}
+      {view === 'AI_LAB' && (
+        <motion.div
+          key="view-ai-lab"
+          initial={{ opacity: 0, x: 24 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={{ opacity: 0, x: -24 }}
+          transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
+          className="w-full min-h-screen flex flex-col"
+        >
+          <AiResearchLabView
+            profile={profile}
+            onUpdateProfile={setProfile}
+            onOpenStudio3D={(cardId) => setStudio3DCardId(cardId)}
           />
         </motion.div>
       )}
@@ -975,13 +1106,16 @@ export default function App() {
             connectionStatus={mpStatus}
             roomCode={mpRoomCode}
             errorMessage={mpError}
+            openRooms={mpOpenRooms}
             tournamentRound={tournamentRound}
+            gauntletFloor={gauntletFloor}
             onCreateRoom={() => connectMultiplayer({ type: 'CREATE_ROOM' })}
             onJoinRoom={(code) => connectMultiplayer({ type: 'JOIN_ROOM', code })}
             onQuickMatch={() => connectMultiplayer({ type: 'QUICK_MATCH' })}
             onStartDraftDuel={startDraftDuel}
             onStartTournamentMatch={startTournamentMatch}
             onResetTournament={() => setTournamentRound(1)}
+            onStartGauntletFloor={startGauntletFloor}
             onBack={() => {
               closeWs();
               setView('HUB');
@@ -1069,6 +1203,34 @@ export default function App() {
                     <Compass className="w-4 h-4" />
                     Mode Histoire & Puzzles
                   </motion.button>
+                  <motion.button
+                    type="button"
+                    data-testid="hub-open-ai-lab-btn"
+                    whileHover={{ scale: 1.04, y: -2 }}
+                    whileTap={{ scale: 0.96 }}
+                    onClick={() => {
+                      soundEngine.playMechanicalClick(1.08);
+                      navigateWithHoloCurtain('AI_LAB');
+                    }}
+                    className="px-4 py-3 rounded-xl bg-[#0d1930] hover:bg-[#15284c] border border-cyan-400/50 text-cyan-200 font-display text-sm font-bold flex items-center gap-2 cursor-pointer"
+                  >
+                    <Brain className="w-4 h-4" />
+                    Labo IA
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    data-testid="hub-open-studio-3d-btn"
+                    whileHover={{ scale: 1.04, y: -2 }}
+                    whileTap={{ scale: 0.96 }}
+                    onClick={() => {
+                      soundEngine.playHoloSummon(8, false);
+                      setStudio3DCardId(profile.activeDeck[0] ?? 'dragon_blanc_yeux_bleus');
+                    }}
+                    className="px-4 py-3 rounded-xl bg-[#0b1b26] hover:bg-[#122b3d] border border-sky-400/50 text-sky-200 font-display text-sm font-bold flex items-center gap-2 cursor-pointer"
+                  >
+                    <Box className="w-4 h-4" />
+                    Studio 3D
+                  </motion.button>
                 </div>
 
                 {/* Duelist Tactical Record Strip (Element 3) */}
@@ -1077,22 +1239,22 @@ export default function App() {
                   className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80"
                 >
                   <div className="px-3 py-1.5 rounded-lg bg-[#091224]/90 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase font-display">Bilan Duels</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-display">Bilan & Série</div>
                     <div className="font-mono-num text-xs font-bold text-emerald-300">
-                      {profile.wins} V <span className="text-slate-500">/</span>{' '}
-                      <span className="text-rose-300">{profile.losses} D</span>
+                      {profile.wins} V / <span className="text-rose-300">{profile.losses} D</span> ·{' '}
+                      <span className="text-amber-300">🔥 {profile.winStreak ?? 0}</span>
                     </div>
                   </div>
                   <div className="px-3 py-1.5 rounded-lg bg-[#091224]/90 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase font-display">Puissance Max</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-display">Tour du Pharaon</div>
                     <div className="font-mono-num text-xs font-bold text-amber-300">
-                      {Math.max(3000, ...featuredCards.map((c) => c.atk ?? 0)).toLocaleString('fr-FR')} ATK
+                      Record Étage {profile.bestGauntletFloor ?? 0}/5
                     </div>
                   </div>
                   <div className="px-3 py-1.5 rounded-lg bg-[#091224]/90 border border-slate-800">
-                    <div className="text-[10px] text-slate-400 uppercase font-display">Coupes Battle City</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-display">Succès Pharaon</div>
                     <div className="font-mono-num text-xs font-bold text-cyan-300">
-                      {profile.tournamentWins} Trophée{profile.tournamentWins > 1 ? 's' : ''}
+                      {(profile.achievementsUnlocked ?? []).length}/{ACHIEVEMENT_DEFS.length} Trophées
                     </div>
                   </div>
                   <div className="px-3 py-1.5 rounded-lg bg-[#091224]/90 border border-slate-800">
@@ -1246,12 +1408,13 @@ export default function App() {
                         type="button"
                         data-testid={`hub-arena-${skinId}`}
                         onClick={() => {
+                          soundEngine.setArenaAcoustics(skinId);
                           soundEngine.playMechanicalClick(1.14);
                           setProfile((prev) =>
                             setArenaSelectionMode(prev, 'manual', skinId)
                           );
                         }}
-                        className={`relative overflow-hidden p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-1 ${
+                        className={`relative overflow-hidden p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
                           !isRandomMode && isEquipped
                             ? 'bg-gradient-to-br from-cyan-500/25 to-[#0c162b] border-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.35)]'
                             : isRandomMode
@@ -1262,24 +1425,26 @@ export default function App() {
                         <div
                           className={`pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${accentBarBySkin[skinId]}`}
                         />
-                        <div className="flex items-center justify-between gap-1 pt-0.5">
-                          <span className="font-display text-xs font-bold text-white truncate">
-                            {info.title}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 font-mono-num text-[9px] text-amber-300 shrink-0">
+                        <div className="flex flex-col gap-0.5 pt-0.5 min-w-0">
+                          <span className="font-mono-num text-[9px] font-bold tracking-wider uppercase text-amber-300/90 truncate">
                             {info.universeTag}
                           </span>
+                          <span className="font-display text-xs font-black text-white leading-snug line-clamp-1">
+                            {info.title}
+                          </span>
                         </div>
-                        <div className="text-[10px] text-slate-300 truncate">
+                        <div className="text-[10.5px] text-slate-300 leading-snug line-clamp-2">
                           {info.shortDesc}
                         </div>
-                        <div className="text-[10px] font-mono-num mt-0.5">
+                        <div className="text-[10px] font-mono-num pt-0.5 border-t border-slate-800/80">
                           {isRandomMode ? (
                             <span className="text-amber-300 font-bold">
-                              🎲 Rotation Aléatoire (Cliquer = Fixer)
+                              Rotation Aléatoire · Cliquer pour fixer
                             </span>
                           ) : isEquipped ? (
-                            <span className="text-emerald-300 font-bold">● ARÈNE VERROUILLÉE</span>
+                            <span className="text-emerald-300 font-bold uppercase tracking-wider">
+                              ARÈNE VERROUILLÉE
+                            </span>
                           ) : (
                             <span className="text-cyan-300">Sélectionner cet univers</span>
                           )}
@@ -1351,6 +1516,81 @@ export default function App() {
                     );
                   })}
                 </div>
+              </div>
+            </section>
+
+            {/* Succès du Pharaon (Permanent Trophies & Gem Rewards) */}
+            <section
+              data-testid="hub-achievements-panel"
+              className="kaiba-panel rounded-2xl p-4 flex flex-col gap-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm sm:text-base font-black text-amber-300 flex items-center gap-2">
+                    <Trophy className="w-4 h-4" />
+                    Succès du Pharaon & Trophées Légendaires
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Débloquez des succès permanents en enchaînant victoires, invocations divines, Pouvoirs du Millénaire et Tour du Pharaon.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-[#091224] border border-amber-400/40 font-mono-num text-xs font-bold text-amber-300">
+                  {(profile.achievementsUnlocked ?? []).length}/{ACHIEVEMENT_DEFS.length} Débloqués
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {ACHIEVEMENT_DEFS.map((ach) => {
+                  const unlocked = (profile.achievementsUnlocked ?? []).includes(ach.id);
+                  const claimed = (profile.achievementsClaimed ?? []).includes(ach.id);
+                  return (
+                    <div
+                      key={ach.id}
+                      className={`p-3 rounded-xl border flex flex-col justify-between gap-2 transition-colors ${
+                        unlocked && !claimed
+                          ? 'bg-amber-500/15 border-amber-300 shadow-[0_0_16px_rgba(250,204,21,0.2)]'
+                          : claimed
+                            ? 'bg-emerald-950/30 border-emerald-400/45'
+                            : 'bg-[#091122] border-slate-800'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-xs font-black text-white truncate">
+                            {ach.title}
+                          </span>
+                          <span className="font-mono-num text-[10px] font-bold text-amber-300 shrink-0">
+                            +{ach.rewardGems}G
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-300 mt-1 leading-snug">
+                          {ach.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between pt-1">
+                        {unlocked && !claimed ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundEngine.playAchievementUnlock();
+                              setProfile((prev) => claimAchievement(prev, ach.id));
+                            }}
+                            className="w-full py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-[10.5px] font-black cursor-pointer"
+                          >
+                            Récupérer +{ach.rewardGems} Gemmes
+                          </button>
+                        ) : claimed ? (
+                          <span className="text-[10px] font-display font-bold text-emerald-300">
+                            ✓ Trophée Réclamé
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-mono-num text-slate-400">
+                            En cours…
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
@@ -1462,6 +1702,57 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Studio Mastering Console & 6-Arena Convolution Reverb Selector */}
+                  <div
+                    data-testid="audio-mastering-console"
+                    className="p-3.5 rounded-xl bg-[#091122] border border-amber-400/40 flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-display text-xs font-black text-amber-300 uppercase tracking-wider">
+                        Mastering Studio & Réverbération 3D
+                      </span>
+                      <span className="text-[10px] font-mono-num text-cyan-300">
+                        Salle active : {soundEngine.getActiveArenaAcoustics().label}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(Object.keys(AUDIO_MASTERING_PRESETS) as AudioMasteringPresetId[]).map(
+                        (presetKey) => {
+                          const p = AUDIO_MASTERING_PRESETS[presetKey];
+                          const active = masteringPreset === presetKey;
+                          return (
+                            <button
+                              key={presetKey}
+                              type="button"
+                              data-testid={`mastering-preset-${presetKey}`}
+                              onClick={() => {
+                                setMasteringPreset(presetKey);
+                                soundEngine.setMasteringPreset(presetKey);
+                                soundEngine.playCrystalChime(1.18);
+                              }}
+                              className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                                active
+                                  ? 'bg-amber-500/20 border-amber-300 shadow-[0_0_14px_rgba(250,204,21,0.28)]'
+                                  : 'bg-[#0d172c] hover:bg-[#132240] border-slate-700/80'
+                              }`}
+                            >
+                              <div
+                                className={`font-display text-[11px] font-black ${
+                                  active ? 'text-amber-200' : 'text-slate-200'
+                                }`}
+                              >
+                                {p.title}
+                              </div>
+                              <div className="text-[9.5px] text-slate-400 leading-snug mt-0.5">
+                                {p.shortDesc}
+                              </div>
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
+                  </div>
+
                   {/* Interactive SFX Soundboard (Style Anime Yu-Gi-Oh! Classique) */}
                   <div
                     data-testid="sfx-soundboard"
@@ -1469,75 +1760,92 @@ export default function App() {
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-display text-xs font-black text-amber-300 uppercase tracking-wider">
-                        Table d’Écoute SFX (Style Anime Yu-Gi-Oh! Classique)
+                        Table d’Écoute SFX Studio (Réverbération 3D Active)
                       </span>
                       <span className="text-[10px] font-mono-num text-cyan-300">
-                        100% Web Assets MP3
+                        EQ + Saturation + Convolver
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => soundEngine.playMillenniumPower('destiny_draw')}
+                        className="px-2.5 py-2 rounded-lg bg-[#151833] hover:bg-[#1e244c] border border-amber-300/70 text-left cursor-pointer transition-colors"
+                      >
+                        <div className="font-display text-[10.5px] font-bold text-amber-200">
+                          Cœur des Cartes
+                        </div>
+                        <div className="text-[9px] text-slate-400">Pouvoir Millénaire</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => soundEngine.playExtraDeckSummon('SYNCHRO', 2)}
+                        className="px-2.5 py-2 rounded-lg bg-[#111c35] hover:bg-[#192a4f] border border-cyan-300/65 text-left cursor-pointer transition-colors"
+                      >
+                        <div className="font-display text-[10.5px] font-bold text-cyan-200">
+                          Invocation Synchro
+                        </div>
+                        <div className="text-[9px] text-slate-400">Anneaux & cristal</div>
+                      </button>
                       <button
                         type="button"
                         onClick={() => soundEngine.playPackTear()}
                         className="px-2.5 py-2 rounded-lg bg-[#111c35] hover:bg-[#192a4f] border border-amber-400/50 text-left cursor-pointer transition-colors"
                       >
-                        <div className="font-display text-[11px] font-bold text-amber-200">
-                          Booster Foil & Cristal
+                        <div className="font-display text-[10.5px] font-bold text-amber-200">
+                          Booster Foil
                         </div>
-                        <div className="text-[9.5px] text-slate-400">Déchirure + tintement</div>
+                        <div className="text-[9px] text-slate-400">Déchirure + cristal</div>
                       </button>
                       <button
                         type="button"
                         onClick={() => soundEngine.playLpDecompress(true)}
                         className="px-2.5 py-2 rounded-lg bg-[#111c35] hover:bg-[#192a4f] border border-rose-400/50 text-left cursor-pointer transition-colors"
                       >
-                        <div className="font-display text-[11px] font-bold text-rose-200">
-                          Décompression LP
+                        <div className="font-display text-[10.5px] font-bold text-rose-200">
+                          Compteur LP
                         </div>
-                        <div className="text-[9.5px] text-slate-400">Cascade + bip critique</div>
+                        <div className="text-[9px] text-slate-400">Cascade psychique</div>
                       </button>
                       <button
                         type="button"
                         onClick={() => soundEngine.playHoloSummon(8, true, 2)}
                         className="px-2.5 py-2 rounded-lg bg-[#111c35] hover:bg-[#192a4f] border border-cyan-400/50 text-left cursor-pointer transition-colors"
                       >
-                        <div className="font-display text-[11px] font-bold text-cyan-200">
-                          Invocation Électrique
+                        <div className="font-display text-[10.5px] font-bold text-cyan-200">
+                          Invocation Boss
                         </div>
-                        <div className="text-[9.5px] text-slate-400">Éclair + grondement</div>
+                        <div className="text-[9px] text-slate-400">Éclair + sub-bass</div>
                       </button>
                       <button
                         type="button"
                         onClick={() => soundEngine.playAttackImpact(true, 2, 'sword')}
                         className="px-2.5 py-2 rounded-lg bg-[#111c35] hover:bg-[#192a4f] border border-rose-400/50 text-left cursor-pointer transition-colors"
                       >
-                        <div className="font-display text-[11px] font-bold text-rose-200">
+                        <div className="font-display text-[10.5px] font-bold text-rose-200">
                           Épée & Explosion
                         </div>
-                        <div className="text-[9.5px] text-slate-400">Tranche métal + choc</div>
+                        <div className="text-[9px] text-slate-400">Acier + onde choc</div>
                       </button>
                       <button
                         type="button"
-                        onClick={() => soundEngine.playLightningStrike(2)}
+                        onClick={() => soundEngine.playMillenniumPower('solid_vision_overdrive')}
                         className="px-2.5 py-2 rounded-lg bg-[#111c35] hover:bg-[#192a4f] border border-amber-400/50 text-left cursor-pointer transition-colors"
                       >
-                        <div className="font-display text-[11px] font-bold text-amber-200">
-                          Énergie Pure Anime
+                        <div className="font-display text-[10.5px] font-bold text-amber-200">
+                          Overdrive Plasma
                         </div>
-                        <div className="text-[9.5px] text-slate-400">Foudre + plasma pur</div>
+                        <div className="text-[9px] text-slate-400">Turbine + boom</div>
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          soundEngine.playMechanicalClick(1.1);
-                          soundEngine.playCardSlide();
-                        }}
-                        className="px-2.5 py-2 rounded-lg bg-[#111c35] hover:bg-[#192a4f] border border-cyan-400/50 text-left cursor-pointer transition-colors"
+                        onClick={() => soundEngine.playAchievementUnlock()}
+                        className="px-2.5 py-2 rounded-lg bg-[#111c35] hover:bg-[#192a4f] border border-emerald-400/50 text-left cursor-pointer transition-colors"
                       >
-                        <div className="font-display text-[11px] font-bold text-cyan-200">
-                          KaibaCorp & Carte
+                        <div className="font-display text-[10.5px] font-bold text-emerald-200">
+                          Trophée Pharaon
                         </div>
-                        <div className="text-[9.5px] text-slate-400">Clic + glissement papier</div>
+                        <div className="text-[9px] text-slate-400">Accord cristal d’or</div>
                       </button>
                     </div>
                   </div>
@@ -1746,6 +2054,14 @@ export default function App() {
               </motion.div>
             )}
           </AnimatePresence>
+
+      {/* GLOBAL INTERACTIVE THREE.JS SOLID-VISION 3D HOLOGRAM STUDIO */}
+      {studio3DCardId && (
+        <HoloStudio3DModal
+          initialCardId={studio3DCardId}
+          onClose={() => setStudio3DCardId(null)}
+        />
+      )}
     </div>
   );
 }

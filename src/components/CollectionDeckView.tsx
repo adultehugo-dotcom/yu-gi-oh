@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Box,
+  Brain,
   Check,
   Copy,
   Dices,
@@ -41,6 +43,8 @@ interface CollectionDeckViewProps {
   profile: PlayerProfile;
   onUpdateProfile: (profile: PlayerProfile) => void;
   onBack: () => void;
+  onOpenStudio3D?: (cardId: string) => void;
+  onOpenAiLab?: () => void;
 }
 
 const EXTRA_CATEGORIES: CardCategory[] = ['FUSION', 'SYNCHRO', 'XYZ', 'LINK'];
@@ -48,6 +52,8 @@ const EXTRA_CATEGORIES: CardCategory[] = ['FUSION', 'SYNCHRO', 'XYZ', 'LINK'];
 export function CollectionDeckView({
   profile,
   onUpdateProfile,
+  onOpenStudio3D,
+  onOpenAiLab,
 }: CollectionDeckViewProps) {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -344,6 +350,22 @@ export function CollectionDeckView({
             <Dices className="w-4 h-4" />
             Simuler Main (5)
           </motion.button>
+          {onOpenAiLab && (
+            <motion.button
+              type="button"
+              data-testid="deck-open-ai-lab-btn"
+              whileHover={{ scale: 1.04, y: -1 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={() => {
+                soundEngine.playMechanicalClick(1.08);
+                onOpenAiLab();
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/60 text-indigo-200 font-display text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Brain className="w-4 h-4" />
+              Recherche IA & Synergies
+            </motion.button>
+          )}
         </div>
       </div>
 
@@ -760,6 +782,23 @@ export function CollectionDeckView({
                 Recycler (+{selectedCard.disenchantValue})
               </motion.button>
             </div>
+
+            {onOpenStudio3D && (
+              <motion.button
+                type="button"
+                data-testid="deck-open-studio-3d-btn"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => {
+                  soundEngine.playHoloSummon(8, false);
+                  onOpenStudio3D(previewCard.id);
+                }}
+                className="w-full py-2 rounded-lg bg-gradient-to-r from-cyan-500 to-sky-400 hover:brightness-110 text-slate-950 font-display text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              >
+                <Box className="w-4 h-4" />
+                Studio Hologramme 3D ({previewCard.name})
+              </motion.button>
+            )}
           </div>
 
           {/* Deck Level Curve & Composition Analytics (Modif #14) */}

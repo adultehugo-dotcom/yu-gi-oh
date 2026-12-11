@@ -14,14 +14,17 @@
   body,
   #root {
     width: 100%;
-    height: 100%;
+    min-height: 100%;
     margin: 0;
     padding: 0;
     background-color: var(--bg-obsidian);
     color: #f3f5f8;
     font-family: 'Exo 2', -apple-system, BlinkMacSystemFont, sans-serif;
-    overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    overflow-x: clip;
   }
 }
 
@@ -31,6 +34,10 @@
   letter-spacing: 0.03em;
 }
 
+.text-balance-display {
+  text-wrap: balance;
+}
+
 .font-mono-num {
   font-family: 'Azeret Mono', monospace;
   font-variant-numeric: tabular-nums;
@@ -38,10 +45,10 @@
 
 /* 3D Metallic Gold Display Gradient & Foil Booster Accents */
 .title-metal-gold {
-  background: linear-gradient(180deg, #fffbeb 0%, #fde047 38%, #d97706 78%, #fef08a 100%);
+  background: linear-gradient(180deg, #fffdf0 0%, #fef08a 28%, #eab308 62%, #b45309 86%, #fef08a 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 4px 18px rgba(234, 179, 8, 0.38));
+  filter: drop-shadow(0 4px 18px rgba(234, 179, 8, 0.42));
 }
 
 .booster-crimp-top,
@@ -67,11 +74,11 @@
 }
 
 .duel-disk-lp-chassis {
-  background: linear-gradient(165deg, rgba(11, 19, 35, 0.96) 0%, rgba(5, 9, 18, 0.99) 100%);
+  background: linear-gradient(165deg, rgba(14, 23, 42, 0.97) 0%, rgba(5, 9, 18, 0.99) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 -2px 8px rgba(0, 0, 0, 0.75),
-    0 12px 28px rgba(0, 0, 0, 0.65);
+    inset 0 1px 0 rgba(254, 240, 138, 0.28),
+    inset 0 -2px 10px rgba(0, 0, 0, 0.8),
+    0 14px 32px rgba(0, 0, 0, 0.72);
 }
 
 @keyframes lpLossPopupPulse {
@@ -101,17 +108,23 @@
   animation: lpLossPopupPulse 2.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Neo-Egyptian & KaibaCorp surface accents */
+/* Neo-Egyptian & KaibaCorp Luxury Metallic Surfaces */
 .millennium-frame {
-  background: linear-gradient(165deg, rgba(16, 23, 40, 0.96) 0%, rgba(9, 13, 24, 0.98) 100%);
-  border: 1px solid rgba(226, 179, 70, 0.34);
-  box-shadow: inset 0 1px 0 rgba(250, 204, 21, 0.16), 0 14px 34px rgba(0, 0, 0, 0.55);
+  background: linear-gradient(165deg, rgba(18, 26, 46, 0.97) 0%, rgba(8, 12, 23, 0.99) 100%);
+  border: 1px solid rgba(234, 186, 74, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(254, 240, 138, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.7),
+    0 16px 38px rgba(0, 0, 0, 0.6);
 }
 
 .kaiba-panel {
-  background: linear-gradient(175deg, rgba(12, 20, 36, 0.95) 0%, rgba(7, 11, 20, 0.98) 100%);
-  border: 1px solid rgba(56, 189, 248, 0.3);
-  box-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.18), 0 12px 28px rgba(0, 0, 0, 0.5);
+  background: linear-gradient(175deg, rgba(13, 22, 40, 0.96) 0%, rgba(6, 10, 19, 0.99) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(125, 211, 252, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.72),
+    0 14px 32px rgba(0, 0, 0, 0.56);
 }
 
 /* Ambient Menu Holo Grid & Floating Energy Motes */
@@ -422,6 +435,59 @@
     transparent 74%
   );
   animation: foilSweep 2.8s ease-in-out infinite;
+}
+
+/* Real-Time Pointer-Tracked 3D Card Perspective Tilt & Prismatic Specular Glare */
+.card-3d-tilt {
+  --card-rx: 0deg;
+  --card-ry: 0deg;
+  --foil-x: 50%;
+  --foil-y: 50%;
+  --foil-opacity: 0;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.card-3d-tilt:hover {
+  transform: perspective(680px) rotateX(var(--card-rx)) rotateY(var(--card-ry)) translateY(-4px) scale(1.03);
+}
+
+.card-holo-specular {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+  opacity: var(--foil-opacity, 0);
+  transition: opacity 140ms ease-out;
+  background: radial-gradient(
+    circle 115px at var(--foil-x, 50%) var(--foil-y, 50%),
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(254, 240, 138, 0.16) 35%,
+    transparent 72%
+  );
+  mix-blend-mode: screen;
+}
+
+.card-holo-specular-prism {
+  background:
+    radial-gradient(
+      circle 125px at var(--foil-x, 50%) var(--foil-y, 50%),
+      rgba(255, 255, 255, 0.46) 0%,
+      rgba(250, 204, 21, 0.28) 26%,
+      rgba(34, 211, 238, 0.24) 48%,
+      rgba(232, 121, 249, 0.2) 66%,
+      transparent 82%
+    );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-3d-tilt:hover {
+    transform: translateY(-2px);
+  }
+}
+
+body.reduced-motion .card-3d-tilt:hover {
+  transform: translateY(-2px);
 }
 
 /* Phase Banner & Ace Cut-in Animations (compositor-only: transform + opacity) */

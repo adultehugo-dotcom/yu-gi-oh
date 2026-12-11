@@ -435,3 +435,506 @@ export function resolveBackgroundMusicMood(
   return 'player_turn';
 }
 
+// =========================================================================
+// AAAAA STUDIO MASTERING PRESETS, 6-ARENA ACOUSTIC IR PROFILES,
+// DYNAMIC IMPACT BGM DUCKING & EXTRA DECK SUMMON CHOREOGRAPHY
+// =========================================================================
+
+export type AudioMasteringPresetId = 'imax_stadium' | 'cinema_warm' | 'headphone_3d';
+
+export interface AudioMasteringPreset {
+  id: AudioMasteringPresetId;
+  title: string;
+  shortDesc: string;
+  subBassGainDb: number;
+  clarityScoopDb: number;
+  airPresenceDb: number;
+  saturationDrive: number;
+  reverbWetScale: number;
+  stereoWidthScale: number;
+  compressorThresholdDb: number;
+  compressorRatio: number;
+}
+
+export const AUDIO_MASTERING_PRESETS: Record<AudioMasteringPresetId, AudioMasteringPreset> = {
+  imax_stadium: {
+    id: 'imax_stadium',
+    title: 'Stade IMAX',
+    shortDesc: 'Graves profonds, dynamique explosive & grande salle',
+    subBassGainDb: 4.8,
+    clarityScoopDb: -2.0,
+    airPresenceDb: 3.4,
+    saturationDrive: 0.3,
+    reverbWetScale: 1.0,
+    stereoWidthScale: 1.0,
+    compressorThresholdDb: -14,
+    compressorRatio: 3.4,
+  },
+  cinema_warm: {
+    id: 'cinema_warm',
+    title: 'Cinéma Velouté',
+    shortDesc: 'Chaleur analogique douce & aigus soyeux',
+    subBassGainDb: 3.6,
+    clarityScoopDb: -1.4,
+    airPresenceDb: 1.4,
+    saturationDrive: 0.42,
+    reverbWetScale: 0.88,
+    stereoWidthScale: 0.85,
+    compressorThresholdDb: -15,
+    compressorRatio: 3.0,
+  },
+  headphone_3d: {
+    id: 'headphone_3d',
+    title: 'Casque 3D Spatial',
+    shortDesc: 'Scène stéréo élargie & précision cristalline',
+    subBassGainDb: 2.8,
+    clarityScoopDb: -2.4,
+    airPresenceDb: 4.2,
+    saturationDrive: 0.2,
+    reverbWetScale: 1.18,
+    stereoWidthScale: 1.24,
+    compressorThresholdDb: -13,
+    compressorRatio: 3.8,
+  },
+};
+
+export function getAudioMasteringPreset(id: AudioMasteringPresetId): AudioMasteringPreset {
+  return AUDIO_MASTERING_PRESETS[id] ?? AUDIO_MASTERING_PRESETS.imax_stadium;
+}
+
+export interface ArenaAcousticProfile {
+  skinId: string;
+  label: string;
+  decaySec: number;
+  preDelayMs: number;
+  wetMix: number;
+  highCutHz: number;
+  lowCutHz: number;
+  shimmer: number;
+  earlyReflectionDensity: number;
+}
+
+export function getArenaAcousticProfile(skinId: string): ArenaAcousticProfile {
+  switch (skinId) {
+    case 'kaibacorp_cyan':
+      return {
+        skinId,
+        label: 'Stade Aérien KaibaCorp',
+        decaySec: 0.92,
+        preDelayMs: 24,
+        wetMix: 0.19,
+        highCutHz: 6800,
+        lowCutHz: 150,
+        shimmer: 0.28,
+        earlyReflectionDensity: 0.55,
+      };
+    case 'shadow_realm_void':
+      return {
+        skinId,
+        label: 'Abysse Dimensionnel',
+        decaySec: 2.35,
+        preDelayMs: 36,
+        wetMix: 0.32,
+        highCutHz: 2900,
+        lowCutHz: 95,
+        shimmer: 0.48,
+        earlyReflectionDensity: 0.85,
+      };
+    case 'battle_city_crimson':
+      return {
+        skinId,
+        label: 'Forge Volcanique d’Obsidienne',
+        decaySec: 1.38,
+        preDelayMs: 18,
+        wetMix: 0.25,
+        highCutHz: 3600,
+        lowCutHz: 110,
+        shimmer: 0.18,
+        earlyReflectionDensity: 0.78,
+      };
+    case 'cyber_dome':
+      return {
+        skinId,
+        label: 'Chambre Quantique Orbitale',
+        decaySec: 1.05,
+        preDelayMs: 14,
+        wetMix: 0.23,
+        highCutHz: 8400,
+        lowCutHz: 185,
+        shimmer: 0.55,
+        earlyReflectionDensity: 0.64,
+      };
+    case 'nordic_frost':
+      return {
+        skinId,
+        label: 'Cathédrale de Glace Boréale',
+        decaySec: 1.92,
+        preDelayMs: 28,
+        wetMix: 0.29,
+        highCutHz: 9200,
+        lowCutHz: 165,
+        shimmer: 0.64,
+        earlyReflectionDensity: 0.72,
+      };
+    case 'pharaoh_sanctuary':
+    case 'millennium_gold':
+    default:
+      return {
+        skinId,
+        label: 'Grand Temple de Grès',
+        decaySec: 1.62,
+        preDelayMs: 22,
+        wetMix: 0.26,
+        highCutHz: 4800,
+        lowCutHz: 120,
+        shimmer: 0.32,
+        earlyReflectionDensity: 0.74,
+      };
+  }
+}
+
+export type ImpactDuckSeverity = 'normal' | 'boss' | 'god' | 'lethal';
+
+export interface ImpactDuckingEnvelope {
+  severity: ImpactDuckSeverity;
+  duckScale: number;
+  attackMs: number;
+  holdMs: number;
+  releaseMs: number;
+}
+
+export function computeImpactDuckingEnvelope(
+  severity: ImpactDuckSeverity
+): ImpactDuckingEnvelope {
+  switch (severity) {
+    case 'lethal':
+      return {
+        severity,
+        duckScale: 0.16,
+        attackMs: 22,
+        holdMs: 780,
+        releaseMs: 1350,
+      };
+    case 'god':
+      return {
+        severity,
+        duckScale: 0.28,
+        attackMs: 28,
+        holdMs: 620,
+        releaseMs: 1100,
+      };
+    case 'boss':
+      return {
+        severity,
+        duckScale: 0.46,
+        attackMs: 32,
+        holdMs: 380,
+        releaseMs: 760,
+      };
+    case 'normal':
+    default:
+      return {
+        severity: 'normal',
+        duckScale: 0.72,
+        attackMs: 40,
+        holdMs: 180,
+        releaseMs: 460,
+      };
+  }
+}
+
+export type ExtraSummonCategory = 'FUSION' | 'SYNCHRO' | 'XYZ' | 'LINK' | 'RITUAL';
+
+export interface ExtraSummonAudioLayer {
+  assetKey:
+    | 'sfx_magic_sweep'
+    | 'sfx_electric_surge'
+    | 'sfx_crystal_chime'
+    | 'sfx_mystic_rumble'
+    | 'sfx_heavy_punch'
+    | 'sfx_laser'
+    | 'sfx_power_up'
+    | 'sfx_glass'
+    | 'sfx_lightning_blast'
+    | 'sfx_ui_click';
+  delayMs: number;
+  durationSec: number;
+  startRate: number;
+  endRate: number;
+  panOffset: number;
+  volume: number;
+  filterType?: 'lowpass' | 'highpass' | 'bandpass';
+  startFreq?: number;
+  endFreq?: number;
+  q?: number;
+}
+
+export interface ExtraSummonAudioPlan {
+  category: ExtraSummonCategory;
+  signatureLabel: string;
+  duckSeverity: ImpactDuckSeverity;
+  layers: ExtraSummonAudioLayer[];
+}
+
+export function computeExtraSummonAudioPlan(
+  category: ExtraSummonCategory
+): ExtraSummonAudioPlan {
+  switch (category) {
+    case 'FUSION':
+      return {
+        category,
+        signatureLabel: 'Vortex de Polymérisation',
+        duckSeverity: 'boss',
+        layers: [
+          {
+            assetKey: 'sfx_magic_sweep',
+            delayMs: 0,
+            durationSec: 0.85,
+            startRate: 0.72,
+            endRate: 1.48,
+            panOffset: -0.58,
+            volume: 0.62,
+            filterType: 'bandpass',
+            startFreq: 380,
+            endFreq: 3200,
+            q: 2.0,
+          },
+          {
+            assetKey: 'sfx_electric_surge',
+            delayMs: 70,
+            durationSec: 0.78,
+            startRate: 0.88,
+            endRate: 1.56,
+            panOffset: 0.58,
+            volume: 0.58,
+            filterType: 'bandpass',
+            startFreq: 620,
+            endFreq: 3600,
+            q: 1.6,
+          },
+          {
+            assetKey: 'sfx_heavy_punch',
+            delayMs: 260,
+            durationSec: 0.52,
+            startRate: 0.56,
+            endRate: 0.38,
+            panOffset: 0,
+            volume: 0.76,
+            filterType: 'lowpass',
+            startFreq: 220,
+            endFreq: 85,
+          },
+          {
+            assetKey: 'sfx_crystal_chime',
+            delayMs: 280,
+            durationSec: 0.9,
+            startRate: 1.26,
+            endRate: 1.498,
+            panOffset: 0,
+            volume: 0.56,
+          },
+        ],
+      };
+
+    case 'SYNCHRO':
+      return {
+        category,
+        signatureLabel: 'Anneaux d’Harmonie Synchro',
+        duckSeverity: 'boss',
+        layers: [
+          {
+            assetKey: 'sfx_crystal_chime',
+            delayMs: 0,
+            durationSec: 0.45,
+            startRate: 1.0,
+            endRate: 1.12,
+            panOffset: -0.5,
+            volume: 0.5,
+          },
+          {
+            assetKey: 'sfx_crystal_chime',
+            delayMs: 110,
+            durationSec: 0.45,
+            startRate: 1.26,
+            endRate: 1.38,
+            panOffset: 0,
+            volume: 0.54,
+          },
+          {
+            assetKey: 'sfx_crystal_chime',
+            delayMs: 220,
+            durationSec: 0.65,
+            startRate: 1.5,
+            endRate: 1.995,
+            panOffset: 0.5,
+            volume: 0.6,
+          },
+          {
+            assetKey: 'sfx_power_up',
+            delayMs: 60,
+            durationSec: 0.72,
+            startRate: 0.84,
+            endRate: 1.72,
+            panOffset: 0,
+            volume: 0.56,
+            filterType: 'highpass',
+            startFreq: 680,
+            endFreq: 2600,
+          },
+          {
+            assetKey: 'sfx_glass',
+            delayMs: 310,
+            durationSec: 0.65,
+            startRate: 1.36,
+            endRate: 1.18,
+            panOffset: 0,
+            volume: 0.48,
+            filterType: 'highpass',
+            startFreq: 1400,
+          },
+        ],
+      };
+
+    case 'XYZ':
+      return {
+        category,
+        signatureLabel: 'Réseau de Superposition Xyz',
+        duckSeverity: 'boss',
+        layers: [
+          {
+            assetKey: 'sfx_mystic_rumble',
+            delayMs: 0,
+            durationSec: 0.92,
+            startRate: 1.24,
+            endRate: 0.44,
+            panOffset: 0,
+            volume: 0.72,
+            filterType: 'lowpass',
+            startFreq: 1450,
+            endFreq: 140,
+          },
+          {
+            assetKey: 'sfx_heavy_punch',
+            delayMs: 220,
+            durationSec: 0.68,
+            startRate: 0.48,
+            endRate: 0.34,
+            panOffset: 0,
+            volume: 0.84,
+            filterType: 'lowpass',
+            startFreq: 200,
+            endFreq: 75,
+          },
+          {
+            assetKey: 'sfx_lightning_blast',
+            delayMs: 250,
+            durationSec: 0.88,
+            startRate: 0.88,
+            endRate: 1.14,
+            panOffset: 0.35,
+            volume: 0.64,
+          },
+        ],
+      };
+
+    case 'LINK':
+      return {
+        category,
+        signatureLabel: 'Circuit Optique Lien',
+        duckSeverity: 'boss',
+        layers: [
+          {
+            assetKey: 'sfx_ui_click',
+            delayMs: 0,
+            durationSec: 0.14,
+            startRate: 1.12,
+            endRate: 1.12,
+            panOffset: -0.6,
+            volume: 0.48,
+          },
+          {
+            assetKey: 'sfx_ui_click',
+            delayMs: 85,
+            durationSec: 0.14,
+            startRate: 1.34,
+            endRate: 1.34,
+            panOffset: 0,
+            volume: 0.52,
+          },
+          {
+            assetKey: 'sfx_ui_click',
+            delayMs: 170,
+            durationSec: 0.14,
+            startRate: 1.58,
+            endRate: 1.58,
+            panOffset: 0.6,
+            volume: 0.56,
+          },
+          {
+            assetKey: 'sfx_laser',
+            delayMs: 195,
+            durationSec: 0.62,
+            startRate: 1.05,
+            endRate: 1.62,
+            panOffset: 0,
+            volume: 0.68,
+            filterType: 'bandpass',
+            startFreq: 950,
+            endFreq: 4200,
+            q: 2.2,
+          },
+          {
+            assetKey: 'sfx_electric_surge',
+            delayMs: 240,
+            durationSec: 0.68,
+            startRate: 1.18,
+            endRate: 0.92,
+            panOffset: 0,
+            volume: 0.58,
+          },
+        ],
+      };
+
+    case 'RITUAL':
+    default:
+      return {
+        category: 'RITUAL',
+        signatureLabel: 'Incantation Rituelle Sacrée',
+        duckSeverity: 'boss',
+        layers: [
+          {
+            assetKey: 'sfx_mystic_rumble',
+            delayMs: 0,
+            durationSec: 1.05,
+            startRate: 0.64,
+            endRate: 0.92,
+            panOffset: -0.35,
+            volume: 0.66,
+            filterType: 'lowpass',
+            startFreq: 240,
+            endFreq: 980,
+          },
+          {
+            assetKey: 'sfx_magic_sweep',
+            delayMs: 110,
+            durationSec: 0.95,
+            startRate: 0.84,
+            endRate: 1.24,
+            panOffset: 0.35,
+            volume: 0.62,
+          },
+          {
+            assetKey: 'sfx_crystal_chime',
+            delayMs: 260,
+            durationSec: 0.92,
+            startRate: 1.12,
+            endRate: 1.498,
+            panOffset: 0,
+            volume: 0.56,
+          },
+        ],
+      };
+  }
+}
+
+

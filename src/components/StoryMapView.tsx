@@ -147,10 +147,9 @@ export function StoryMapView({
               <g
                 data-testid="story-map-radar-sweep"
                 transform="translate(510, 285)"
-                className="origin-center animate-[spin_18s_linear_infinite]"
               >
                 <line x1="0" y1="0" x2="0" y2="-245" stroke="#22d3ee" strokeWidth="2" strokeOpacity="0.45" />
-                <path d="M 0 0 L 0 -245 A 245 245 0 0 1 85 -229 Z" fill="#22d3ee" fillOpacity="0.12" />
+                <path d="M 0 0 L 0 -245 A 245 245 0 0 1 85 -229 Z" fill="#22d3ee" fillOpacity="0.14" />
               </g>
               {/* Island & Coastline Silhouettes */}
               <path

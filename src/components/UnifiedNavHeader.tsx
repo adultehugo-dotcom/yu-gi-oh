@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
 import {
+  Brain,
   Coins,
   Compass,
   Gift,
@@ -23,6 +24,7 @@ export type NavDestination =
   | 'STORY'
   | 'SHOP'
   | 'COLLECTION'
+  | 'AI_LAB'
   | 'MULTIPLAYER';
 
 interface UnifiedNavHeaderProps {
@@ -47,6 +49,7 @@ const NAV_ITEMS: Array<{
   { id: 'STORY', label: 'Histoire', icon: Compass },
   { id: 'SHOP', label: 'Boutique', icon: Gift },
   { id: 'COLLECTION', label: 'Deck & Forge', icon: Layers },
+  { id: 'AI_LAB', label: 'Labo IA', icon: Brain },
   { id: 'MULTIPLAYER', label: 'En Ligne', icon: Trophy },
 ];
 
@@ -77,10 +80,11 @@ export function UnifiedNavHeader({
     <header
       data-testid="unified-nav"
       data-mobile-mode={isMobileMode ? 'true' : 'false'}
-      className="relative z-20 px-3 sm:px-6 py-2 bg-[#070b16]/95 border-b border-amber-500/40 flex flex-wrap items-center justify-between gap-2 sm:gap-4 shadow-[0_10px_28px_rgba(0,0,0,0.6)]"
+      className="relative z-20 px-3 sm:px-5 py-2 bg-[#070b16]/95 border-b border-amber-500/40 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 xl:gap-3 shadow-[0_10px_28px_rgba(0,0,0,0.6)]"
     >
       {/* Subtle top golden hairline accent */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-amber-400/60 to-transparent" />
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-amber-300/75 to-transparent" />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[1px] bg-gradient-to-r from-amber-500/20 via-cyan-400/45 to-amber-500/20" />
 
       {/* Zone 1: Custom Millennium Eye SVG Crest, Duelist Identity & Season Pass XP Bar */}
       <button
@@ -91,7 +95,7 @@ export function UnifiedNavHeader({
         }}
         className="flex items-center gap-2.5 text-left cursor-pointer group shrink-0"
       >
-        <div className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-gradient-to-br from-amber-300 via-amber-500 to-amber-800 border border-amber-200/90 flex items-center justify-center shadow-[0_0_18px_rgba(250,204,21,0.38)] group-hover:scale-105 transition-transform">
+        <div className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-gradient-to-br from-amber-200 via-amber-500 to-amber-800 border border-amber-200/95 flex items-center justify-center shadow-[0_0_18px_rgba(250,204,21,0.42),inset_0_1px_0_rgba(255,255,255,0.6)] group-hover:scale-105 transition-transform">
           <svg viewBox="0 0 36 36" className="w-6 h-6" aria-hidden="true">
             <polygon
               points="18,3 33,30 3,30"
@@ -100,8 +104,10 @@ export function UnifiedNavHeader({
               strokeWidth="2.2"
               strokeLinejoin="round"
             />
+            <polygon points="18,6 28.5,27.5 18,27.5" fill="rgba(250,204,21,0.12)" />
             <ellipse cx="18" cy="19" rx="7.5" ry="4.5" fill="none" stroke="#facc15" strokeWidth="1.8" />
             <circle cx="18" cy="19" r="2.4" fill="#38bdf8" />
+            <circle cx="17.2" cy="18.2" r="0.8" fill="#ffffff" />
             <path d="M18 23.5 L18 28 M13 23 L10 26.5 M23 23 L26 26.5" stroke="#facc15" strokeWidth="1.4" />
           </svg>
         </div>
@@ -140,7 +146,7 @@ export function UnifiedNavHeader({
       </button>
 
       {/* Zone 3: Unified Currency Cluster + Compact Utility Icons */}
-      <div className="flex items-center gap-1.5 sm:gap-2 order-2 lg:order-3">
+      <div className="flex items-center gap-1.5 sm:gap-2 order-2 xl:order-3 shrink-0">
         <div className="flex items-center rounded-lg bg-[#0b1222] border border-amber-500/40 overflow-hidden shadow-inner">
           <div
             data-testid="nav-gems"
@@ -242,7 +248,7 @@ export function UnifiedNavHeader({
       {/* Zone 2: Clean Underlined Navigation Bar + Quick Duel CTA with Arena Badge */}
       <nav
         aria-label="Navigation principale"
-        className="w-full lg:w-auto order-3 lg:order-2 flex items-center justify-between lg:justify-center gap-1 sm:gap-2 overflow-x-auto pb-0.5 lg:pb-0"
+        className="w-full xl:w-auto order-3 xl:order-2 flex items-center justify-between xl:justify-center gap-1 overflow-x-auto pb-0.5 xl:pb-0"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -258,7 +264,7 @@ export function UnifiedNavHeader({
                 onNavigate(item.id);
               }}
               aria-current={active ? 'page' : undefined}
-              className={`relative px-2.5 sm:px-3.5 py-1.5 rounded-md font-display text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`relative px-2 sm:px-2.5 py-1.5 rounded-md font-display text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 active
                   ? 'text-amber-200 bg-amber-500/12'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
@@ -274,7 +280,7 @@ export function UnifiedNavHeader({
                       ? 'Quête quotidienne prête à être récupérée !'
                       : `Compteur Pity UR/SHR élevé (${profile.pityCounter}/10)`
                   }
-                  className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-mono-num text-[9px] font-black shadow-[0_0_8px_rgba(250,204,21,0.8)] animate-pulse"
+                  className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-mono-num text-[9px] font-black shadow-[0_0_8px_rgba(250,204,21,0.7)] border border-amber-100/80"
                 >
                   {shopAlertCount}
                 </span>

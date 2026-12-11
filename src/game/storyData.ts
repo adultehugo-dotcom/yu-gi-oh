@@ -235,6 +235,100 @@ export const STORY_NODES: StoryDuelistNode[] = [
     ],
     extraDeckIds: ['paladin_tenebres', 'dragon_poussiere_etoile', 'decodeur_bavard'],
   },
+  {
+    id: 'story_marik',
+    chapter: 6,
+    name: 'Marik Ishtar',
+    title: 'Gardien du Tombeau · Royaume des Ombres',
+    locationName: 'Autel du Dragon Ailé de Râ',
+    faction: 'millennium',
+    x: 68,
+    y: 16,
+    difficulty: 'Légende',
+    accentColor: '#f97316',
+    avatarCardId: 'dragon_aile_ra',
+    loreIntro:
+      'Au cœur du sanctuaire souterrain de Battle City, Marik libère la Flamme Solaire du Dragon Ailé de Râ sous un Champ Magnétique instable.',
+    preDuelDialogue:
+      '« Le Royaume des Ombres réclame tes Points de Vie ! Incline-toi devant la fureur divine du Dragon Ailé de Râ ! »',
+    victoryDialogue:
+      '« Impossible… Ta lumière a dissipé les flammes de Râ ! Le Dragon Ailé reconnaît désormais ton règne ! »',
+    rewardGems: 650,
+    rewardCardId: 'dragon_aile_ra',
+    specialRule: 'MAGNETIC_FIELD',
+    specialRuleLabel: 'Boss Raid : Flamme Solaire & Champ Magnétique (+500 ATK/DEF par Attribut)',
+    requiredPrevId: 'story_yugi',
+    deckIds: [
+      'dragon_aile_ra',
+      'crane_invoque',
+      'crane_invoque',
+      'jinzo',
+      'raider_vorse',
+      'raider_vorse',
+      'dragon_alexandrite',
+      'genie_lampe',
+      'genie_lampe',
+      'sangan',
+      'kuriboh',
+      'pot_de_cupidite',
+      'raigeki',
+      'trou_noir',
+      'monster_reborn',
+      'yami',
+      'hache_du_desespoir',
+      'force_de_miroir',
+      'cylindre_magique',
+      'appel_etre_hante',
+    ],
+    extraDeckIds: ['paladin_tenebres', 'dragon_rose_noire', 'numero_39_utopie'],
+  },
+  {
+    id: 'story_bakura',
+    chapter: 7,
+    name: 'Yami Bakura',
+    title: 'Seigneur de l’Anneau du Millénaire',
+    locationName: 'Sanctuaire Abyssal des Ténèbres',
+    faction: 'millennium',
+    x: 90,
+    y: 54,
+    difficulty: 'Légende',
+    accentColor: '#c084fc',
+    avatarCardId: 'paladin_tenebres',
+    loreIntro:
+      'L’ultime gardien des Ombres active la Double Pioche Abyssale pour inonder le terrain de Démons, de Magiciens et de Pièges mortels.',
+    preDuelDialogue:
+      '« Mon Anneau du Millénaire a déjà scellé ton destin ! Affronte le Sanctuaire des Ténèbres avec 2 cartes par tour ! »',
+    victoryDialogue:
+      '« Hahaha… Tu as brisé le sceau des Ténèbres ! Tu es digne du Dragon Ultime aux Yeux Bleus ! »',
+    rewardGems: 800,
+    rewardCardId: 'dragon_ultime_yeux_bleus',
+    specialRule: 'DOUBLE_DRAW',
+    specialRuleLabel: 'Boss Ultime : Double Pioche Abyssale (2 cartes par tour)',
+    requiredPrevId: 'story_marik',
+    deckIds: [
+      'slifer_dragon_ciel',
+      'dragon_aile_ra',
+      'magicien_sombre',
+      'crane_invoque',
+      'jinzo',
+      'dragon_blanc_yeux_bleus',
+      'dragon_alexandrite',
+      'raider_vorse',
+      'genie_lampe',
+      'sangan',
+      'robot_synchronique',
+      'pot_de_cupidite',
+      'raigeki',
+      'polymerisation',
+      'monster_reborn',
+      'yami',
+      'epees_revelation',
+      'force_de_miroir',
+      'cylindre_magique',
+      'trappe',
+    ],
+    extraDeckIds: ['dragon_ultime_yeux_bleus', 'paladin_tenebres', 'dragon_poussiere_etoile'],
+  },
 ];
 
 // =========================================================================
@@ -444,4 +538,196 @@ export const DUEL_PUZZLES: DuelPuzzleDef[] = [
       return base;
     },
   },
+  {
+    id: 'puzzle_xyz_utopia',
+    title: 'Puzzle 4 : Surcharge Xyz Utopie',
+    subtitle: 'Superposez deux Niveau 4 pour Invoquer Numéro 39 : Utopie et percer le Dragon Blanc !',
+    difficulty: 'Expert',
+    rewardGems: 340,
+    hint: 'Invoquez Dragon Alexandrite (Nv 4) aux côtés de Raider Vorse (Nv 4) → Invoquez Xyz Numéro 39 : Utopie depuis l’Extra Deck → Détachez ses 2 Unités Superposées (+1200 ATK → 3700 ATK) → Détruisez le Dragon Blanc (3000 ATK) pour 700 LP létaux !',
+    x: 42,
+    y: 86,
+    buildState: (playerName: string, arenaSkin: ArenaSkinId): DuelState => {
+      const base = createInitialDuelState({
+        playerName,
+        playerDeck: ['kuriboh'],
+        playerExtraDeck: ['numero_39_utopie'],
+        opponentName: 'Architecte Xyz',
+        opponentTitle: 'Énigme Superposition',
+        opponentDeck: ['boeuf_combat'],
+        opponentExtraDeck: [],
+        mode: 'PUZZLE',
+        arenaSkin,
+        skipShuffle: true,
+      });
+      base.puzzleId = 'puzzle_xyz_utopia';
+      base.puzzleTitle = 'Puzzle 4 : Surcharge Xyz Utopie (Gagnez en 1 tour !)';
+      base.puzzleMaxTurn = 1;
+      base.players.player.lp = 1000;
+      base.players.opponent.lp = 700;
+      base.players.player.hand = [{ instanceId: 'pz4_h1', cardId: 'dragon_alexandrite' }];
+      base.players.player.monsters[2] = {
+        instanceId: 'pz4_pm1',
+        cardId: 'raider_vorse',
+        position: 'ATK',
+        faceDown: false,
+        hasAttacked: false,
+        attacksRemaining: 1,
+        summonedThisTurn: false,
+        changedPositionThisTurn: false,
+        atkBonus: 0,
+        defBonus: 0,
+        equippedCardIds: [],
+      };
+      base.players.opponent.monsters[2] = {
+        instanceId: 'pz4_om1',
+        cardId: 'dragon_blanc_yeux_bleus',
+        position: 'ATK',
+        faceDown: false,
+        hasAttacked: false,
+        attacksRemaining: 1,
+        summonedThisTurn: false,
+        changedPositionThisTurn: false,
+        atkBonus: 0,
+        defBonus: 0,
+        equippedCardIds: [],
+      };
+      return base;
+    },
+  },
+  {
+    id: 'puzzle_millennium_fusion',
+    title: 'Puzzle 5 : Surcharge du Millénaire',
+    subtitle: 'Combinez Polymérisation et la Surcharge Solid-Vision pour anéantir la muraille adverse !',
+    difficulty: 'Maître',
+    rewardGems: 420,
+    hint: 'Activez Polymérisation pour Invoquer par Fusion le Dragon Ultime aux Yeux Bleus (4500 ATK, Double Attaque) → Déclenchez le Pouvoir du Millénaire « Surcharge Solid-Vision » (+600 ATK & Perforation) → Brisez l’Elfe Mystique (3100 dégâts perçants) puis attaquez directement (5100 dégâts) !',
+    x: 68,
+    y: 84,
+    buildState: (playerName: string, arenaSkin: ArenaSkinId): DuelState => {
+      const base = createInitialDuelState({
+        playerName,
+        playerDeck: ['kuriboh'],
+        playerExtraDeck: ['dragon_ultime_yeux_bleus'],
+        opponentName: 'Avatar du Millénaire',
+        opponentTitle: 'Énigme Ultime',
+        opponentDeck: ['boeuf_combat'],
+        opponentExtraDeck: [],
+        mode: 'PUZZLE',
+        arenaSkin,
+        skipShuffle: true,
+      });
+      base.puzzleId = 'puzzle_millennium_fusion';
+      base.puzzleTitle = 'Puzzle 5 : Surcharge du Millénaire (Gagnez en 1 tour !)';
+      base.puzzleMaxTurn = 1;
+      base.players.player.lp = 500;
+      base.players.player.millenniumGauge = 100;
+      base.players.opponent.lp = 7500;
+      base.players.player.hand = [
+        { instanceId: 'pz5_h1', cardId: 'polymerisation' },
+        { instanceId: 'pz5_h2', cardId: 'dragon_blanc_yeux_bleus' },
+        { instanceId: 'pz5_h3', cardId: 'dragon_alexandrite' },
+      ];
+      base.players.opponent.monsters[2] = {
+        instanceId: 'pz5_om1',
+        cardId: 'elfe_mystique',
+        position: 'DEF',
+        faceDown: false,
+        hasAttacked: false,
+        attacksRemaining: 1,
+        summonedThisTurn: false,
+        changedPositionThisTurn: false,
+        atkBonus: 0,
+        defBonus: 0,
+        equippedCardIds: [],
+      };
+      return base;
+    },
+  },
 ];
+
+// =========================================================================
+// TOUR DU PHARAON — GAUNTLET SURVIVAL MODE (5 Escalating Boss Floors)
+// =========================================================================
+export interface GauntletFloorDef {
+  floor: number;
+  title: string;
+  opponentName: string;
+  opponentTitle: string;
+  avatarCardId: string;
+  arenaSkin: ArenaSkinId;
+  specialRule: 'NONE' | 'DOUBLE_DRAW' | 'MAGNETIC_FIELD';
+  opponentLp: number;
+  rewardGems: number;
+  deckIds: string[];
+  extraDeckIds: string[];
+}
+
+export const GAUNTLET_FLOORS: GauntletFloorDef[] = [
+  {
+    floor: 1,
+    title: 'Étage 1 · Parvis de Domino',
+    opponentName: 'Joey Wheeler',
+    opponentTitle: 'Gardien de l’Étage 1',
+    avatarCardId: 'dragon_noir_yeux_rouges',
+    arenaSkin: 'battle_city_crimson',
+    specialRule: 'NONE',
+    opponentLp: 8000,
+    rewardGems: 180,
+    deckIds: STORY_NODES[0].deckIds,
+    extraDeckIds: STORY_NODES[0].extraDeckIds,
+  },
+  {
+    floor: 2,
+    title: 'Étage 2 · Tour Solid-Vision',
+    opponentName: 'Mai Valentine',
+    opponentTitle: 'Stratège de l’Étage 2',
+    avatarCardId: 'dragon_rose_noire',
+    arenaSkin: 'nordic_frost',
+    specialRule: 'NONE',
+    opponentLp: 8500,
+    rewardGems: 260,
+    deckIds: STORY_NODES[1].deckIds,
+    extraDeckIds: STORY_NODES[1].extraDeckIds,
+  },
+  {
+    floor: 3,
+    title: 'Étage 3 · Citadelle KaibaCorp',
+    opponentName: 'Seto Kaiba',
+    opponentTitle: 'Champion de l’Étage 3',
+    avatarCardId: 'obelisk_tourmenteur',
+    arenaSkin: 'kaibacorp_cyan',
+    specialRule: 'MAGNETIC_FIELD',
+    opponentLp: 9000,
+    rewardGems: 380,
+    deckIds: STORY_NODES[3].deckIds,
+    extraDeckIds: STORY_NODES[3].extraDeckIds,
+  },
+  {
+    floor: 4,
+    title: 'Étage 4 · Abysse de Râ',
+    opponentName: 'Marik Ishtar',
+    opponentTitle: 'Gardien des Ombres · Étage 4',
+    avatarCardId: 'dragon_aile_ra',
+    arenaSkin: 'shadow_realm_void',
+    specialRule: 'DOUBLE_DRAW',
+    opponentLp: 9500,
+    rewardGems: 520,
+    deckIds: STORY_NODES[5].deckIds,
+    extraDeckIds: STORY_NODES[5].extraDeckIds,
+  },
+  {
+    floor: 5,
+    title: 'Étage 5 · Trône du Pharaon',
+    opponentName: 'Atem — Pharaon Suprême',
+    opponentTitle: 'Boss Final · Tour du Pharaon',
+    avatarCardId: 'slifer_dragon_ciel',
+    arenaSkin: 'pharaoh_sanctuary',
+    specialRule: 'MAGNETIC_FIELD',
+    opponentLp: 10000,
+    rewardGems: 900,
+    deckIds: STORY_NODES[4].deckIds,
+    extraDeckIds: STORY_NODES[4].extraDeckIds,
+  },
+];
+

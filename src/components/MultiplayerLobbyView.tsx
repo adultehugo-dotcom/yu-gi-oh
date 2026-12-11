@@ -6,6 +6,7 @@ import {
   Copy,
   Crown,
   Dices,
+  Flame,
   Globe,
   Play,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
 import { getCard } from '../game/cardDatabase';
 import { generateDraftPool } from '../game/economy';
 import { soundEngine } from '../game/soundEngine';
+import { GAUNTLET_FLOORS } from '../game/storyData';
 import { PlayerProfile } from '../game/types';
 import { CardArtwork } from './CardArtwork';
 import { CardVisual } from './CardVisual';
@@ -31,22 +33,31 @@ export interface TournamentMatchInfo {
   opponentExtraDeck: string[];
 }
 
+export interface OpenRoomInfo {
+  roomCode: string;
+  hostName: string;
+  arenaSkin: string;
+}
+
 interface MultiplayerLobbyViewProps {
   profile: PlayerProfile;
   connectionStatus: 'idle' | 'connecting' | 'waiting' | 'connected' | 'error';
   roomCode: string | null;
   errorMessage: string | null;
+  openRooms?: OpenRoomInfo[];
   tournamentRound: number; // 0 = not started, 1 = QF, 2 = SF, 3 = Final, 4 = Champion
+  gauntletFloor?: number;
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
   onQuickMatch: () => void;
   onStartDraftDuel: (draftMainDeck: string[], draftExtraDeck: string[]) => void;
   onStartTournamentMatch: (match: TournamentMatchInfo) => void;
   onResetTournament: () => void;
+  onStartGauntletFloor?: (floor: number) => void;
   onBack: () => void;
 }
 
-type CompTab = 'ONLINE' | 'DRAFT' | 'TOURNAMENT';
+type CompTab = 'ONLINE' | 'DRAFT' | 'TOURNAMENT' | 'GAUNTLET';
 
 const TOURNAMENT_ROUNDS: TournamentMatchInfo[] = [
   {
@@ -140,13 +151,16 @@ export function MultiplayerLobbyView({
   connectionStatus,
   roomCode,
   errorMessage,
+  openRooms = [],
   tournamentRound,
+  gauntletFloor = 1,
   onCreateRoom,
   onJoinRoom,
   onQuickMatch,
   onStartDraftDuel,
   onStartTournamentMatch,
   onResetTournament,
+  onStartGauntletFloor,
   onBack,
 }: MultiplayerLobbyViewProps) {
   const [tab, setTab] = useState<CompTab>('ONLINE');
@@ -257,9 +271,10 @@ export function MultiplayerLobbyView({
       <div className="relative z-10 px-6 pt-4 flex flex-wrap gap-2 max-w-[1380px] w-full mx-auto">
         {(
           [
-            { id: 'ONLINE', label: 'Multijoueur En Ligne (WebSocket)', icon: Globe },
-            { id: 'DRAFT', label: 'Mode Draft / Arène Scellée (6 Boosters)', icon: Dices },
-            { id: 'TOURNAMENT', label: 'Tournoi Battle City (8 Joueurs)', icon: Trophy },
+            { id: 'ONLINE', label: 'Multijoueur En Ligne', icon: Globe },
+            { id: 'DRAFT', label: 'Mode Draft (6 Boosters)', icon: Dices },
+            { id: 'TOURNAMENT', label: 'Tournoi Battle City', icon: Trophy },
+            { id: 'GAUNTLET', label: 'Tour du Pharaon (5 Étages)', icon: Flame },
           ] as const
         ).map((t) => {
           const Icon = t.icon;
@@ -439,6 +454,37 @@ export function MultiplayerLobbyView({
                     </motion.button>
                   </div>
                 </div>
+
+                {openRooms.length > 0 && (
+                  <div className="p-3.5 rounded-xl bg-[#091224] border border-cyan-500/40 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-display font-bold text-cyan-300">
+                      <span>Salons Publics Ouverts ({openRooms.length})</span>
+                      <span className="font-mono-num text-[10px] text-amber-300">TEMPS RÉEL</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {openRooms.map((r) => (
+                        <div
+                          key={r.roomCode}
+                          className="p-2 rounded-lg bg-[#0d1830] border border-slate-700 flex items-center justify-between gap-2"
+                        >
+                          <div className="text-xs">
+                            <span className="font-mono-num font-black text-amber-300 mr-2">
+                              {r.roomCode}
+                            </span>
+                            <span className="text-white font-semibold">{r.hostName}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onJoinRoom(r.roomCode)}
+                            className="px-2.5 py-1 rounded bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display text-[11px] font-black cursor-pointer"
+                          >
+                            Rejoindre
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="p-4 rounded-xl bg-[#090f1d] border border-slate-800 space-y-2 text-xs text-slate-300">
                   <div className="flex items-center gap-2 font-display font-bold text-amber-300">
@@ -802,6 +848,121 @@ export function MultiplayerLobbyView({
                   </motion.button>
                 </div>
               )}
+            </motion.section>
+          )}
+
+          {/* TAB 4: TOUR DU PHARAON — GAUNTLET SURVIE 5 ÉTAGES */}
+          {tab === 'GAUNTLET' && (
+            <motion.section
+              key="comp-gauntlet"
+              data-testid="gauntlet-panel"
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.24 }}
+              className="millennium-frame rounded-2xl p-6 flex flex-col gap-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <div className="text-xs font-display font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <Flame className="w-4 h-4 text-orange-400" />
+                    Ascension Survie · Boss Escaladants (8000 → 10000 LP)
+                  </div>
+                  <h2 className="font-display text-2xl font-black text-white mt-0.5">
+                    Tour du Pharaon — Gauntlet 5 Étages
+                  </h2>
+                  <p className="text-xs text-slate-300 mt-1">
+                    Enchaînez 5 boss légendaires aux règles spéciales et récoltez jusqu’à 2 200 Gemmes au total. Étage actuel : <strong className="text-amber-300">Étage {Math.min(5, gauntletFloor)}/5</strong> · Meilleur record : <strong className="text-cyan-300">{profile.bestGauntletFloor ?? 0}/5</strong>
+                  </p>
+                </div>
+                {onStartGauntletFloor && (
+                  <motion.button
+                    type="button"
+                    data-testid="gauntlet-launch-btn"
+                    whileHover={{ scale: 1.03, y: -2 }}
+                    whileTap={{ scale: 0.96 }}
+                    onClick={() => {
+                      soundEngine.playHoloSummon(8, true);
+                      onStartGauntletFloor(Math.min(GAUNTLET_FLOORS.length, Math.max(1, gauntletFloor)));
+                    }}
+                    className="btn-holo-sheen px-5 py-3 rounded-xl bg-gradient-to-r from-amber-500 via-orange-400 to-yellow-400 text-slate-950 font-display text-sm font-black flex items-center gap-2 cursor-pointer shadow-[0_0_24px_rgba(250,204,21,0.4)]"
+                  >
+                    <Swords className="w-4 h-4" />
+                    Défier l’Étage {Math.min(GAUNTLET_FLOORS.length, Math.max(1, gauntletFloor))}
+                  </motion.button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+                {GAUNTLET_FLOORS.map((fl) => {
+                  const isCurrent = fl.floor === Math.min(GAUNTLET_FLOORS.length, Math.max(1, gauntletFloor));
+                  const isCleared = (profile.bestGauntletFloor ?? 0) >= fl.floor;
+                  const aceCard = getCard(fl.avatarCardId);
+                  return (
+                    <div
+                      key={fl.floor}
+                      className={`p-3.5 rounded-xl border flex flex-col justify-between gap-3 transition-all ${
+                        isCurrent
+                          ? 'bg-gradient-to-b from-amber-500/20 to-[#0a1224] border-amber-300 shadow-[0_0_24px_rgba(250,204,21,0.28)]'
+                          : isCleared
+                            ? 'bg-emerald-950/35 border-emerald-400/50'
+                            : 'bg-[#091122] border-slate-800'
+                      }`}
+                    >
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-center justify-between">
+                          <span className="px-2 py-0.5 rounded bg-slate-900 border border-amber-400/50 font-mono-num text-[10px] font-black text-amber-300">
+                            ÉTAGE {fl.floor}
+                          </span>
+                          <span className="font-mono-num text-[10px] font-bold text-rose-300">
+                            {fl.opponentLp} LP
+                          </span>
+                        </div>
+                        <div className="w-full h-24 rounded-lg overflow-hidden border border-amber-400/40">
+                          <CardArtwork card={aceCard} className="w-full h-full object-cover" />
+                        </div>
+                        <div>
+                          <div className="font-display text-sm font-black text-white truncate">
+                            {fl.opponentName}
+                          </div>
+                          <div className="text-[10.5px] font-display text-cyan-300 truncate">
+                            {fl.title}
+                          </div>
+                          {fl.specialRule !== 'NONE' && (
+                            <div className="mt-1 px-1.5 py-0.5 rounded bg-rose-950/70 border border-rose-500/40 text-[9.5px] font-display text-rose-200">
+                              {fl.specialRule === 'DOUBLE_DRAW'
+                                ? 'Règle : Double Pioche'
+                                : 'Règle : Champ Magnétique'}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+                        <span className="font-mono-num text-xs font-bold text-amber-300">
+                          +{fl.rewardGems}G
+                        </span>
+                        {onStartGauntletFloor && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundEngine.playHoloSummon(7, true);
+                              onStartGauntletFloor(fl.floor);
+                            }}
+                            className={`px-2.5 py-1 rounded font-display text-[10.5px] font-black cursor-pointer ${
+                              isCurrent
+                                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                                : 'bg-[#101c34] hover:bg-slate-800 border border-cyan-400/50 text-cyan-200'
+                            }`}
+                          >
+                            {isCleared ? 'Rejouer' : 'Combattre'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </motion.section>
           )}
         </AnimatePresence>
